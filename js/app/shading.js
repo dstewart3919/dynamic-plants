@@ -16,8 +16,11 @@ export const windU = {
   uTouch: { value: new THREE.Vector3(0, -999, 0) }, uTouchStr: { value: 0 }, uTouchR: { value: 0.6 },
   // foliage shading: back-lit translucency + dew sparkle (view-space sun dir, sun colour)
   uTrans: { value: 0.5 }, uDew: { value: 0 }, uSheen: { value: 0 }, uSunV: { value: new THREE.Vector3(0, 1, 0) }, uSunC: { value: new THREE.Color(1, 1, 1) },
+  // crown self-shade (SmartCore SmartTrees): the current tree's crown as an ellipsoid + how much light a metre of it stops
+  uCrownC: { value: new THREE.Vector3(0, 0, 0) }, uCrownR: { value: new THREE.Vector3(0, 0, 0) }, uCrownK: { value: 0 },
+  uLeafCover: { value: 1 }, // far-leaf dithered coverage (0 while baking impostors/sprites: atlases stay clean)
 };
-export const WIND_UNIFORMS = 'uniform float uTime;\nuniform float uWind;\nuniform float uAmp;\nuniform vec3 uDir;\nuniform float uGust;\nuniform float uGustScale;\nuniform float uGustSpeed;\nuniform float uFlutter;\nuniform float uFlutterSpeed;\nuniform float uBend;\nuniform vec3 uTouch;\nuniform float uTouchStr;\nuniform float uTouchR;\n';
+export const WIND_UNIFORMS = 'uniform float uTime;\nuniform float uWind;\nuniform float uAmp;\nuniform vec3 uDir;\nuniform float uGust;\nuniform float uGustScale;\nuniform float uGustSpeed;\nuniform float uFlutter;\nuniform float uFlutterSpeed;\nuniform float uBend;\nuniform vec3 uTouch;\nuniform float uTouchStr;\nuniform float uTouchR;\nuniform vec3 uCrownC;\nuniform vec3 uCrownR;\n';
 export const WIND_FUNCS = `
 float wHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float wNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
@@ -33,23 +36,31 @@ export const WIND_GLSL = (depth = false) => `
     vec3 lD = normalize(transpose(mat3(wM)) * wD);
     float t = uTime, on = step(1e-4, uWind);
     float gust = smoothstep(0.35, 0.9, wNoise(wOrigin.xz * uGustScale - wD.xz * t * uGustSpeed * uGustScale)) * uGust;
-    float strength = uWind * (0.65 + 0.2 * sin(t * 0.31 + wOrigin.x * 0.05) + gust);
+    // SmartCore SmartGrass wind: smaller ripples ride on the gusts; a long (limber) plant swings slowly with its
+    // neighbours, a short stiff one trembles quickly at its own pace
+    float limber = smoothstep(0.10, 0.24, uAmp);
+    float ripple = wNoise(wOrigin.xz / 1.3 - wD.xz * t * uGustSpeed / 1.3 + 0.37);
+    float strength = uWind * max(0.0, 0.65 + 0.2 * sin(t * 0.31 + wOrigin.x * 0.05) + gust + uGust * (ripple - 0.5) * mix(1.2, 0.45, limber) * 0.6);
     float ph = wind.b * 6.2831853 + dot(wOrigin.xz, vec2(0.53, 0.29));
 #ifdef USE_INSTANCING
     ph += float(gl_InstanceID) * 2.399;
 #endif
+    float own = fract(ph * 0.1591549), pace = mix(5.0 + 4.0 * own, 1.6 + 1.2 * own, limber);
+    float tremble = sin(t * pace + own * 6.2831853) * mix(0.25, 0.09, limber);
     float osc = sin(t * 1.1 + ph * 0.1) * 0.25 + sin(t * 2.3 + ph * 0.07) * 0.1;
-    float bend = on * wind.a * (strength * 0.8 + osc * (0.4 + strength)) * 0.12 * uBend;
+    float bend = on * wind.a * (strength * (0.8 + 0.6 * tremble) + osc * (0.4 + strength)) * 0.12 * uBend;
     float L0 = length(transformed);
     vec3 bent = transformed + lD * bend * uAmp;
     transformed = L0 > 1e-4 ? normalize(bent) * L0 : bent;
     vec3 side = normalize(cross(lD, vec3(0.0, 1.0, 0.0)) + 1e-5);
+    transformed += on * side * tremble * strength * wind.a * uAmp * 0.06 * uBend; // tremble across the wind too
     float br = (sin(t * 1.7 + ph) + 0.6 * sin(t * 3.3 + ph * 1.31)) * (0.3 + strength);
     transformed += on * (side * 0.6 + vec3(0.0, 0.45, 0.0) + lD * 0.4) * br * wind.g * wind.r * uAmp * 0.012;
     // leaf flutter: leaf cards only (r ≈ 1). Each card moves along its own random direction — not its normal, which is
     // bent outward for round shading and made the whole canopy (and puffed blobs) breathe in and out together.
     // Slow, and mostly during gusts.
     float fl = smoothstep(0.88, 1.0, wind.r);
+    if (uCrownR.x > 0.0) fl *= 0.35 + 0.65 * smoothstep(0.3, 1.0, length((wOrigin + mat3(wM) * transformed - uCrownC) / uCrownR)); // leaves stir more at the crown's edge (SmartTrees)
     vec3 fdir = normalize(vec3(sin(ph * 12.9898), 0.5 * cos(ph * 7.233), cos(ph * 9.71)));
     transformed += on * fdir * sin(t * (2.6 + 1.4 * fract(ph * 3.17)) * uFlutterSpeed + ph * 17.0) * fl * uFlutter * (0.1 + gust * 1.2 + 0.25 * strength) * uAmp * 0.003;
     // push away from a world point (cursor / player), weighted by height so roots stay planted
@@ -61,16 +72,43 @@ export const FOL_FRAG = `
 // DynamicPlants foliage shading (insert after #include <lights_fragment_end> in MeshStandardMaterial)
 // back-lit translucency (Ghost of Tsushima / sward "SSS"), thin-leaf transmission, dew sparkle
 { vec3 toCam = normalize(vViewPosition);
+  // crown self-shade (SmartCore SmartTrees tree_light.glsl): sunlight is cut by the crown it crosses on the way in
+  // (Beer–Lambert through the crown ellipsoid along the sun ray); applied to the direct light and to the light
+  // that comes through the leaves from behind. Ambient occlusion by depth is already baked into COLOR_0.
+  float crownSun = 1.0;
+  if (uCrownK > 0.0 && uCrownR.x > 0.0) {
+    vec3 inC = (vFolW - uCrownC) / uCrownR, sunW = normalize(inverseTransformDirection(uSunV, viewMatrix)), sc = sunW / uCrownR;
+    float qa = dot(sc, sc), qb = dot(inC, sc), qc = dot(inC, inC) - 1.0;
+    float through = qc < 0.0 ? (-qb + sqrt(max(qb * qb - qa * qc, 0.0))) / qa : 0.0; // metres of crown toward the sun
+    crownSun = exp(-uCrownK * through);
+    reflectedLight.directDiffuse *= crownSun; reflectedLight.directSpecular *= crownSun;
+  }
   float back = pow(clamp(dot(-toCam, uSunV), 0.0, 1.0), 2.15);
   float h = clamp(vFolH, 0.0, 1.0);
   float thru = clamp(-dot(normal, uSunV), 0.0, 1.0);
-  reflectedLight.directDiffuse += diffuseColor.rgb * vec3(1.08, 1.04, 0.72) * uSunC * uTrans * (back * (0.25 + 0.75 * h) * 1.4 + thru * 0.45); // light through a blade is warmer (Terra: |N·L| tinted yellow)
+  reflectedLight.directDiffuse += diffuseColor.rgb * vec3(1.08, 1.04, 0.72) * uSunC * crownSun * uTrans * (back * (0.25 + 0.75 * h) * 1.4 + thru * 0.45); // light through a blade is warmer (Terra: |N·L| tinted yellow)
   float shim = pow(max(dot(normal, uSunV), 0.0) * max(dot(normal, toCam), 0.0), 1.5) * h;
-  reflectedLight.directSpecular += uSunC * vec3(1.0, 0.92, 0.55) * shim * uSheen; // golden sheen (Terra)
+  reflectedLight.directSpecular += uSunC * crownSun * vec3(1.0, 0.92, 0.55) * shim * uSheen; // golden sheen (Terra)
   float dm = step(0.985, fract(sin(dot(floor(vFolW * 90.0), vec3(127.1, 311.7, 74.7))) * 43758.5453));
   vec3 hv = normalize(uSunV + toCam);
-  reflectedLight.directSpecular += uSunC * pow(clamp(dot(normal, hv), 0.0, 1.0), 28.0) * uDew * (0.12 + 3.0 * dm);
+  reflectedLight.directSpecular += uSunC * crownSun * pow(clamp(dot(normal, hv), 0.0, 1.0), 28.0) * uDew * (0.12 + 3.0 * dm);
 }`;
+// Far-off leaves (SmartCore SmartTrees leaf.frag): a card smaller than a few pixels is wholly there in some pixels
+// and not at all in others (dithered, differently per leaf) instead of being cut at a fixed alpha, so many
+// half-covering leaves one behind another hide the sky as a crown does — a distant canopy keeps its density
+// instead of thinning out as mipmapped alpha falls under the cutoff.
+const LEAF_COVERAGE = `
+#ifdef USE_MAP
+  { float lSoft = max(fwidth(vMapUv.x), fwidth(vMapUv.y)) * 3.0;
+    float small = smoothstep(0.02, 0.10, lSoft) * uLeafCover;
+    if (small > 0.0) {
+      float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy + 31.7 * vFolOwn, vec2(0.06711056, 0.00583715))));
+      float there = clamp((diffuseColor.a - 0.15) / 0.7, 0.0, 1.0);
+      diffuseColor.a = mix(diffuseColor.a, step(dither, there), small);
+    }
+  }
+#endif
+#include <alphatest_fragment>`;
 export function windify(mat, amp = 1, depth = false, foliage = false) {
   if (foliage) mat.userData.foliage = true;
   mat.userData.windAmp = mat.userData.windAmp || { value: amp };
@@ -80,13 +118,13 @@ export function windify(mat, amp = 1, depth = false, foliage = false) {
     if (!depth) { // winter: snow settles on up-facing surfaces (world-space normal)
       sh.uniforms.uSnow = windU.uSnow;
       if (mat.userData.foliage) {
-        sh.vertexShader = 'varying float vFolH;\nvarying vec3 vFolW;\n' + sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n  vFolH = sqrt(max(wind.a, 0.0));\n#ifdef USE_INSTANCING\n  vFolW = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;\n#else\n  vFolW = (modelMatrix * vec4(transformed, 1.0)).xyz;\n#endif');
-        sh.fragmentShader = 'varying float vFolH;\nvarying vec3 vFolW;\nuniform float uTrans;\nuniform float uDew;\nuniform float uSheen;\nuniform vec3 uSunV;\nuniform vec3 uSunC;\n' + sh.fragmentShader.replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n' + FOL_FRAG);
+        sh.vertexShader = 'varying float vFolH;\nvarying vec3 vFolW;\nvarying float vFolOwn;\n' + sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n  vFolH = sqrt(max(wind.a, 0.0)); vFolOwn = fract(wind.b * 7.31);\n#ifdef USE_INSTANCING\n  vFolW = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;\n#else\n  vFolW = (modelMatrix * vec4(transformed, 1.0)).xyz;\n#endif');
+        sh.fragmentShader = 'varying float vFolH;\nvarying vec3 vFolW;\nvarying float vFolOwn;\nuniform float uTrans;\nuniform float uDew;\nuniform float uSheen;\nuniform vec3 uSunV;\nuniform vec3 uSunC;\nuniform vec3 uCrownC;\nuniform vec3 uCrownR;\nuniform float uCrownK;\nuniform float uLeafCover;\n' + sh.fragmentShader.replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n' + FOL_FRAG).replace('#include <alphatest_fragment>', LEAF_COVERAGE);
       }
       sh.fragmentShader = 'uniform float uSnow;\n' + sh.fragmentShader.replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n  { vec3 wn = inverseTransformDirection(normal, viewMatrix); float sn = smoothstep(0.2, 0.75, wn.y) * uSnow; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.95, 0.98), sn); }');
     }
   };
-  mat.customProgramCacheKey = () => 'foundry-wind3' + (depth ? '-depth' : '') + (mat.userData.foliage ? '-fol' : '');
+  mat.customProgramCacheKey = () => 'foundry-wind4' + (depth ? '-depth' : '') + (mat.userData.foliage ? '-fol' : '');
   if (!depth) { // shadows sway too
     const d = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: mat.map || null, alphaTest: mat.alphaTest || 0, side: mat.side });
     d.userData.windAmp = mat.userData.windAmp; windify(d, amp, true); mat.userData.depthMat = d;
@@ -184,4 +222,11 @@ export function applyWind() {
 // per-asset look: snow (winter trees), back-light translucency, dew sparkle, gold sheen
 export function setLook({ snow = 0, trans = 0.5, dew = 0, sheen = 0 } = {}) {
   windU.uSnow.value = snow; windU.uTrans.value = trans; windU.uDew.value = dew; windU.uSheen.value = sheen;
+  setCrown(null);
+}
+// the current tree's crown for self-shade + edge flutter: centre / radii (m, ellipsoid), k = share of light a metre
+// of crown stops (SmartCore: broadleaf 0.36, spruce 0.55, bush 0.9). null = no crown (grass, flowers, …)
+export function setCrown(c, r, k = 0.36) {
+  if (!c) { windU.uCrownR.value.set(0, 0, 0); windU.uCrownK.value = 0; return; }
+  windU.uCrownC.value.set(...c); windU.uCrownR.value.set(...r); windU.uCrownK.value = k;
 }

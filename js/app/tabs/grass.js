@@ -11,7 +11,7 @@ import { FLOWER_PRESETS, makeVariants, buildFlower, scatter } from '../../core/f
 import { groundMaps, hslRgb, GROUND_STYLES, GROUND_DEPTH } from '../../textures.js';
 
 // panel-only ground settings: not in the presets, kept across species switches
-const GROUND_UI = { ground: true, groundStyle: 'auto', groundCover: 0.85, groundTile: 1, groundRelief: 1, groundAO: 0.5 };
+const GROUND_UI = { ground: true, groundStyle: 'auto', groundCover: 0.85, groundTile: 1, groundRelief: 1, groundAO: 0.5, groundThatch: 0, groundLeaves: 0, groundStones: 0, groundWeeds: 0 };
 const grassP = { species: 'Meadow grass', ...GROUND_UI, ...structuredClone(GRASS_PRESETS['Meadow grass']) };
 const grassMat = windify(new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.85 }), 0.5, false, true);
 grassMat.name = 'grass';
@@ -26,7 +26,8 @@ const groundDepth = (P) => (GROUND_DEPTH[P.groundStyle] ?? 0.05) * (P.groundReli
 const setGroundRelief = () => { if (ground.mat) ground.mat.userData.pom.uPomScale.value = groundDepth(grassP); };
 function groundMaterial(P) {
   // Parallax Texture Generator ground recipe: three-tone soil + Voronoi grass tufts in this species' colours
-  const o = { style: P.groundStyle || 'auto', cg: hslRgb(P.baseColor), ct: hslRgb(P.tipColor), dry: hslRgb(P.dryColor || { h: 42, s: 0.45, l: 0.62 }), dryFrac: P.dryTips ?? 0.2, cover: P.groundCover ?? 0.85, short: (P.heightMax ?? 0.5) < 0.2, seed: P.seed };
+  const o = { style: P.groundStyle || 'auto', cg: hslRgb(P.baseColor), ct: hslRgb(P.tipColor), dry: hslRgb(P.dryColor || { h: 42, s: 0.45, l: 0.62 }), dryFrac: P.dryTips ?? 0.2, cover: P.groundCover ?? 0.85, short: (P.heightMax ?? 0.5) < 0.2, seed: P.seed,
+    thatch: P.groundThatch ?? 0, leaves: P.groundLeaves ?? 0, stones: P.groundStones ?? 0, weeds: P.groundWeeds ?? 0 };
   const key = JSON.stringify(o);
   if (ground.key !== key) {
     ground.mat?.map.dispose(); ground.mat?.normalMap.dispose(); ground.mat?.userData.pom.uPomHeight.value.dispose(); ground.mat?.dispose();
@@ -151,6 +152,7 @@ function panelGrass(B) {
   V.slider('Height by cell', grassP, 'clumpHeight', 0, 1, 0.01, re);
   V.slider('Colour by cell', grassP, 'clumpTint', 0, 0.5, 0.01, re);
   V.slider('Same variant per cell', grassP, 'clumpVariant', 0, 1, 0.01, re);
+  V.slider('Tussocks (fuller, greener clumps)', grassP, 'tussocks', 0, 0.8, 0.01, re);
   V.slider('Scale min', grassP, 'scaleMin', 0.3, 1.5, 0.01, re);
   V.slider('Scale max', grassP, 'scaleMax', 0.3, 2, 0.01, re);
   V.slider('Tint jitter', grassP, 'tintJitter', 0, 0.5, 0.01, re);
@@ -164,7 +166,11 @@ function panelGrass(B) {
     G.slider('Texture tile (m)', grassP, 'groundTile', 0.25, 4, 0.05, re);
     G.slider('Parallax depth', grassP, 'groundRelief', 0, 2.5, 0.05, setGroundRelief);
     G.slider('Contact shadow', grassP, 'groundAO', 0, 1, 0.05, re);
-    G.note('A tileable ground texture painted from this species\' colours (auto) or a fixed look, with parallax relief and contact shadows under the clumps. Round patches fade out at a soft, wavy edge. Exports as <code>name_ground</code> plus albedo/normal/height PNGs for terrain layers.');
+    G.slider('Thatch (dead grass mat)', grassP, 'groundThatch', 0, 1, 0.05, re);
+    G.slider('Fallen leaves', grassP, 'groundLeaves', 0, 1, 0.05, re);
+    G.slider('Gravel & stones', grassP, 'groundStones', 0, 1, 0.05, re);
+    G.slider('Weeds & creeping flowers', grassP, 'groundWeeds', 0, 1, 0.05, re);
+    G.note('A tileable ground texture painted from this species\' colours (auto) or a fixed look (forest floor, cracked crust, sand, snow …), with ground cover after SmartCore: thatch, fallen leaves, bark, gravel, stones, weed rosettes, creepers with white flowers. Parallax relief and contact shadows under the clumps. Round patches fade out at a soft, wavy edge. Exports as <code>name_ground</code> plus albedo/normal/height PNGs for terrain layers.');
   }
   const Lo = B.section('LOD', false);
   Lo.slider('Widen kept blades', grassP, 'lodWiden', 0, 1.2, 0.01, re);

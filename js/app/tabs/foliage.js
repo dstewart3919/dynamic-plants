@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { $, el, busy, debounce, slug } from '../dom.js';
 import { state } from '../state.js';
-import { windU, windify, setWindHeight, texFrom, setLook, parallaxify } from '../shading.js';
+import { windU, windify, setWindHeight, texFrom, setLook, setCrown, parallaxify } from '../shading.js';
 import { setAsset, frameAsset } from '../view.js';
 import { bakeImpostor } from '../bake.js';
 import { renderPanel, windSection, regenIfStale, refill } from '../panels.js';
@@ -19,8 +19,8 @@ const BUSH_PRESETS = [...CORE_BUSHES, ...DESERT_BUSHES.filter((k) => !CORE_BUSHE
 
 // panel-only settings (not part of a preset) per tab; a preset's own values win where it sets them
 const FOL_UI = {
-  trees: { season: 'summer', leafTrans: 0.5, barkHue: 28, flowerHue: 330, impostor: true, canopy: 'cards', puffLod: true, puffTris: 600, puffSize: 1, puffLump: 0.18, fillerShrink: 0.8, barkRelief: 1 },
-  bushes: { season: 'summer', leafTrans: 0.5, barkHue: 28, flowerHue: 330, impostor: true, canopy: 'cards', puffLod: true, puffTris: 400, puffSize: 1, puffLump: 0.18, fillerShrink: 0.8, barkRelief: 1 },
+  trees: { season: 'summer', leafTrans: 0.5, barkHue: 28, flowerHue: 330, impostor: true, canopy: 'cards', puffLod: true, puffTris: 600, puffSize: 1, puffLump: 0.18, fillerShrink: 0.8, barkRelief: 1, crownShade: 1 },
+  bushes: { season: 'summer', leafTrans: 0.5, barkHue: 28, flowerHue: 330, impostor: true, canopy: 'cards', puffLod: true, puffTris: 400, puffSize: 1, puffLump: 0.18, fillerShrink: 0.8, barkRelief: 1, crownShade: 1 },
 };
 // ui: the user's current panel-only settings, kept across preset switches
 const folParams = (tab, name, ui = {}) => ({ preset: name, ...FOL_UI[tab], ...ui, ...structuredClone(TREE_PRESETS[name]) });
@@ -87,6 +87,18 @@ function seasonize(raw) {
   if (sn === 'winter') { if (!ever) p.leaves = false; p.flowerRatio = 0; }
   return { p, atlas, snow: sn === 'winter' ? 1 : 0, season: sn };
 }
+// the crown as one ellipsoid (leaf-card bounds) for SmartCore's crown self-shade; density by kind (SmartTrees:
+// broadleaf 0.36, spruce 0.55, bush 0.9 of the light stopped per metre) × the panel's "Crown self-shade"
+let crownK = 0;
+function crownOf(leaves, kind, p) {
+  const L = leaves?.position; if (!L?.length) { setCrown(null); return; }
+  const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < L.length; i += 3) for (let k = 0; k < 3; k++) { mn[k] = Math.min(mn[k], L[i + k]); mx[k] = Math.max(mx[k], L[i + k]); }
+  crownK = kind === 'bush' ? 0.9 : ['needle'].includes(p.leafStyle) || p.mode === 'whorl' ? 0.55 : 0.36;
+  const c = mn.map((v, k) => (v + mx[k]) / 2), r = mn.map((v, k) => Math.max(0.05, (mx[k] - v) / 2)), k = crownK * (p.crownShade ?? 1);
+  setCrown(c, r, k);
+  return { centre: c.map((x) => +x.toFixed(3)), radii: r.map((x) => +x.toFixed(3)), k: +k.toFixed(3) };
+}
 // panel params -> asset (sets the global look: snow, translucency). kind: 'tree' | 'bush'
 function buildFoliage(raw, kind) {
   const { p, atlas, snow, season } = seasonize(raw);
@@ -99,6 +111,7 @@ function buildFoliage(raw, kind) {
   const grow = (lod) => (palm ? generatePalm(p, lod) : meshTree(nodes, p, lod));
   const m0 = grow(0);
   for (const k of ['bark', 'leaf', 'puff']) setWindHeight(mats[k], m0.height);
+  const crown = crownOf(m0.leaves, kind, p);
   const canopy = p.canopy === 'puff' ? 'puff' : 'cards'; // old 'filler' saves fall back to normal leaves
   const puffCache = {};
   const puffFor = (filler, scale) => (puffCache[`${filler}|${scale}`] ??= makePuff(m0.leaves, p, m0.height, mats, { filler, scale }));
@@ -115,8 +128,8 @@ function buildFoliage(raw, kind) {
     return treeParts(m, mats, canopy, null, p.barkInside);
   };
   return {
-    name: slug(p.preset), kind, lods: [lod0],
-    info: { generator: palm ? 'palm (trunk + fronds)' : p.mode === 'ls' ? 'L-system' : p.mode === 'rec' ? 'recursive branching (EZ-Tree model)' : 'space colonization', trellis: tr || undefined, season, params: p, stats: m0.stats },
+    name: slug(p.preset), kind, lods: [lod0], crown, // crown: SmartCore self-shade ellipsoid (exported in manifest.json)
+    info: { generator: palm ? 'palm (trunk + fronds)' : p.mode === 'ls' ? 'L-system' : p.mode === 'rec' ? 'recursive branching (EZ-Tree model)' : p.mode === 'whorl' ? 'whorled spruce (SmartCore model)' : 'space colonization', trellis: tr || undefined, season, params: p, stats: m0.stats },
     makeLod: lodParts,
     optLog: `${season !== 'summer' ? season + ' · ' : ''}${p.barkInside ? 'inside-out bark · ' : ''}LODs regenerate from the growth graph${p.puffLod && canopy !== 'puff' ? '; LOD2 = puffed canopy' : ''}${p.impostor ? '; last LOD = 4-card impostor' : ''}${snow ? '; snow = shader effect (up-facing normals)' : ''}`,
     statsLine: palm ? `${m0.stats.nodes} fronds · ${m0.stats.leafCards} leaflets · ${m0.height.toFixed(1)} m tall` : `${m0.stats.nodes} nodes · ${m0.stats.chains} branches · ${m0.stats.leafCards} leaf cards · ${m0.height.toFixed(1)} m tall`,
@@ -207,6 +220,16 @@ function panelFoliage(B) {
       T.slider('Flatten into plane', treeP.trellis, 'flatten', 0, 1, 0.01, re);
       T.note('Branches within reach steer toward the nearest trellis bar (EZ-Tree); <b>flatten</b> also trains shoots into the trellis plane for a true espalier. The lattice exports as its own <code>trellis</code> node.');
     }
+  } else if (treeP.mode === 'whorl') {
+    const Wh = B.section('Whorled spruce (SmartCore)');
+    Wh.slider('Height (m)', treeP, 'height', 3, 30, 0.5, re);
+    Wh.slider('Spread (m)', treeP, 'spread', 1, 10, 0.1, re);
+    Wh.slider('Whorl spacing ×', treeP, 'whorlStep', 0.6, 2, 0.05, re);
+    Wh.slider('Boughs per whorl', treeP, 'boughs', 3, 9, 1, re);
+    Wh.slider('Bough droop', treeP, 'droop', 0, 1, 0.01, re);
+    Wh.slider('Hanging sprays', treeP, 'hanging', 0, 2, 0.5, re);
+    Wh.slider('Seed', treeP, 'seed', 1, 999, 1, re);
+    Wh.note('One straight stem; whorls of boughs, long at the foot and short at the top. Low boughs droop and lift at the tip; sprays hang under them like curtains (after SmartCore\'s TreeGrower).');
   } else if (treeP.mode === 'palm') {
     const S = B.section('Palm');
     S.slider('Seed', treeP, 'seed', 1, 999, 1, re);
@@ -310,6 +333,7 @@ function panelFoliage(B) {
   Sh.select('Season', treeP, 'season', [['spring', 'Spring (blossom)'], ['summer', 'Summer'], ['autumn', 'Autumn'], ['winter', 'Winter (bare + snow)']], re);
   Sh.slider('Baked AO', treeP, 'ao', 0, 1, 0.01, re);
   Sh.slider('Leaf translucency', treeP, 'leafTrans', 0, 1.5, 0.01, () => { windU.uTrans.value = treeP.leafTrans; });
+  Sh.slider('Crown self-shade', treeP, 'crownShade', 0, 2.5, 0.05, () => { windU.uCrownK.value = crownK * treeP.crownShade; });
   Sh.check('Impostor as last LOD (4 crossed cards)', treeP, 'impostor', re);
   Sh.note('AO + per-card tint are baked into <code>COLOR_0</code>, so the tree keeps its depth in any engine or viewer. The impostor renders the full tree from 4 angles into a 2048×512 atlas — press <b>LODs</b> in the viewport to see the chain.');
   windSection(B);

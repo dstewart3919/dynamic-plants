@@ -325,6 +325,48 @@ export function growRecursive(p) {
   }
   return nodes;
 }
+// Whorled spruce (mode 'whorl'), after SmartCore's TreeGrower (github.com/SamG-Coder/SmartCoreScene1, MIT):
+// one straight stem to the tip; whorls of boughs every ~0.4–0.56 m (scaled to the tree), long at the foot and
+// short at the top. Low boughs droop under their own weight and lift at the tip, high ones reach up. Each bough
+// carries short sprays slanting forward to either side and sprays hanging under it — a spruce's boughs are
+// curtains, not shelves. Output = our node graph, so pipe radii, needle cards, LODs and impostors all work.
+export function growWhorl(p) {
+  const rng = makeRng(p.seed * 53 + 11), H = p.height ?? 12, S = p.spread ?? 5, k = H / 12;
+  const nodes = [{ pos: [0, 0, 0], parent: -1, children: [] }];
+  const add = (pos, parent) => { const i = nodes.length; nodes.push({ pos, parent, children: [] }); nodes[parent].children.push(i); return i; };
+  const top = [rng.signed() * 0.01 * H, H, rng.signed() * 0.01 * H], segs = Math.max(8, Math.round(H / 0.6)), stem = [0];
+  for (let i = 1; i <= segs; i++) stem.push(add(v3.mul(top, i / segs), stem[i - 1]));
+  const droopK = p.droop ?? 0.42, hang = p.hanging ?? 1, pieces = 4;
+  let turn = rng() * 6.283;
+  for (let up = 0.09 * H; up < 0.985 * H; up += rng.range(0.38, 0.56) * k * (p.whorlStep ?? 1)) {
+    const share = up / H, base = stem[Math.min(segs, Math.round(share * segs))], from = nodes[base].pos;
+    const length = 0.5 * S * Math.pow(1 - share, 0.8) * rng.range(0.86, 1.1) + 0.18 * k, boughs = share > 0.9 ? 4 : Math.round(p.boughs ?? 6);
+    turn += rng.range(0.3, 0.9);
+    for (let b = 0; b < boughs; b++) {
+      const hd = turn + (6.283 * (b + rng.range(-0.18, 0.18))) / boughs, out = [Math.cos(hd), 0, Math.sin(hd)];
+      const lift = 0.55 * share - 0.1, droop = droopK * (1 - 0.6 * share);
+      const at = (t) => v3.add(v3.add(from, v3.mul(out, length * t)), [0, length * (lift * t - droop * t * t + 0.22 * droop * t * t * t), 0]);
+      let prev = base;
+      for (let q = 1; q <= pieces; q++) {
+        const t0 = (q - 1) / pieces, a = at(t0), bpos = at(q / pieces), way = v3.norm(v3.sub(bpos, a)), side = v3.norm(v3.cross([0, 1, 0], way));
+        const i = add(bpos, prev), halfWide = (0.2 + 0.1 * (1 - share)) * k * (1 - 0.55 * t0);
+        for (let h = 0; h < Math.round(2 * hang); h++) { // hanging curtain
+          const down = v3.norm(v3.add(v3.add([0, -1, 0], v3.mul(way, rng.range(0.1, 0.5))), v3.mul(side, rng.range(-0.35, 0.35))));
+          const hl = rng.range(0.45, 0.95) * (0.45 + 0.75 * (1 - share)) * (1 - 0.4 * t0) * 0.5 * k;
+          add(v3.add(v3.add(v3.lerp(a, bpos, rng()), v3.mul(side, halfWide * rng.range(-0.8, 0.8))), v3.mul(down, hl)), i);
+        }
+        if (q > 1 || share < 0.7) for (const hand of [-1, 1]) { // sprays slanting forward to either side, hanging a little
+          const sw = v3.norm(v3.add(v3.add(v3.mul(way, 0.75), v3.mul(side, hand * 0.85)), [0, -rng.range(0.25, 0.6), 0]));
+          add(v3.add(a, v3.mul(sw, halfWide * rng.range(1.5, 2.3))), i);
+        }
+        prev = i;
+      }
+    }
+  }
+  for (let n = 0; n < 4; n++) add(v3.add(top, v3.mul(v3.norm(v3.add([0, 1, 0], v3.mul([rng.signed(), rng.signed(), rng.signed()], 0.35))), 0.4 * k)), stem[segs]); // leader sprays
+  return nodes;
+}
+
 // trellis lattice as bark-like geometry (rigid: zero wind weights)
 export function trellisMesh(tr, lod = 0) {
   const P = [], N = [], U = [], W = [], C = [], I = [], r = tr.radius ?? 0.02, seg = lod >= 2 ? 4 : 6;
@@ -606,10 +648,12 @@ Object.assign(TREE_PRESETS, {
   'Thorn scrub': B({ canopy: 'cards', seed: 64, attractors: 700, crownShape: 'umbrella', crownRadius: 1.0, crownHeight: 1.2, stems: 4, stemLean: 1.0, gnarl: 0.25, jitter: 0.5, leafSize: 0.34, leafDensity: 0.35, leavesPerNode: 1, leafHue: 78, barkStyle: 'oak', sprig: { n: 6, shape: 'bipinnate', len: 0.3, spread: 55 } }),
   'Creosote bush': B({ canopy: 'cards', seed: 65, attractors: 800, crownShape: 'dome', crownRadius: 0.9, crownHeight: 1.2, stems: 7, stemLean: 1.1, leafSize: 0.24, leafDensity: 0.45, leavesPerNode: 1, leafHue: 82, leafTintVar: 0.2, sprig: { n: 14, shape: 'elliptic', len: 0.12, spread: 50, flowers: { n: 4, size: 0.08, hue: 52 } } }),
 });
+// whorled spruce (SmartCore TreeGrower): stem + whorls of drooping boughs hung with curtains of needle sprays
+TREE_PRESETS['Spruce (whorled)'] = { ...TREE_PRESETS['Norway spruce (drop + climb)'], mode: 'whorl', seed: 17, height: 11, spread: 4.4, whorlStep: 1, boughs: 6, droop: 0.42, hanging: 1, leafSize: 0.55, leafDensity: 1, leafMaxRadius: 0.04, leavesPerNode: 3, leafAngle: 30, twigRadius: 0.005, simplify: 3, radialSegs: 6 };
 export const BUSH_PRESETS = ['Rounded shrub', 'Boxwood hedge', 'Flowering bush', 'Fern clump', 'Juniper', 'Hydrangea', 'Holly', 'Blueberry', 'Rose bush', 'Sage scrub', 'Azalea', 'Hazel', 'Salal', 'Rosemary', 'Thorn scrub', 'Creosote bush', 'EZ bush (recursive)', 'Climbing rose (trellis)'];
 
-// grow the branch graph of a tree preset (mode 'sc' | 'ls' | 'rec'; palms and succulents have their own builders)
+// grow the branch graph of a tree preset (mode 'sc' | 'ls' | 'rec' | 'whorl'; palms and succulents have their own builders)
 export function growTree(p) {
-  return p.mode === 'ls' ? growLSystem(p) : p.mode === 'rec' ? growRecursive(p) : growSpaceColonization(p);
+  return p.mode === 'ls' ? growLSystem(p) : p.mode === 'rec' ? growRecursive(p) : p.mode === 'whorl' ? growWhorl(p) : growSpaceColonization(p);
 }
 export const generateTree = (p, lod = 0) => meshTree(growTree(p), p, lod);

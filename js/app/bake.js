@@ -28,7 +28,7 @@ export function bakeImpostor(parts, { views = 4, px = 512 } = {}) {
     for (let k = 0; k < VIEWS; k++) {
       const th = (k * Math.PI) / VIEWS, n = new THREE.Vector3(Math.sin(th), 0, Math.cos(th));
       cam.position.set(c.x, cy, c.z).addScaledVector(n, S * 2); cam.up.set(0, 1, 0); cam.lookAt(c.x, cy, c.z); cam.updateProjectionMatrix();
-      renderer.setRenderTarget(rt); renderer.clear(); renderer.render(tmp, cam);
+      renderer.setRenderTarget(rt); renderer.clear(); windU.uLeafCover.value = 0; renderer.render(tmp, cam); windU.uLeafCover.value = 1;
       renderer.readRenderTargetPixels(rt, 0, 0, PX, PX, buf);
       for (let y = 0; y < PX; y++) for (let x = 0; x < PX; x++) { const si = (y * PX + x) * 4, di = ((PX - 1 - y) * PX * VIEWS + k * PX + x) * 4; for (let q = 0; q < 4; q++) img.data[di + q] = buf[si + q]; }
     }
@@ -103,7 +103,7 @@ export function bakeSprite(a) {
       cam.position.copy(c).addScaledVector(dir, R * 2); cam.lookAt(c); cam.updateProjectionMatrix();
       const W2 = W * 2, H2 = Hh * 2; // render at 2× and downsample = anti-aliased edges
       const rt = new THREE.WebGLRenderTarget(W2, H2); rt.texture.colorSpace = THREE.SRGBColorSpace;
-      renderer.setRenderTarget(rt); renderer.clear(); renderer.render(tmp, cam);
+      renderer.setRenderTarget(rt); renderer.clear(); windU.uLeafCover.value = 0; renderer.render(tmp, cam); windU.uLeafCover.value = 1;
       const buf = new Uint8Array(W2 * H2 * 4); renderer.readRenderTargetPixels(rt, 0, 0, W2, H2, buf); rt.dispose();
       const big = document.createElement('canvas'); big.width = W2; big.height = H2; const bg = big.getContext('2d'), img = bg.createImageData(W2, H2);
       for (let y = 0; y < H2; y++) img.data.set(buf.subarray((H2 - 1 - y) * W2 * 4, (H2 - y) * W2 * 4), y * W2 * 4);
