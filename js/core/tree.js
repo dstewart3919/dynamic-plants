@@ -1,0 +1,615 @@
+// Tree & foliage generation: space colonization or 3D L-system -> node graph -> tube mesh + leaf cards.
+// Wind data is baked per vertex as vec4 (see WIND_ENCODING).
+import { makeRng, shuffle, v3, Buf } from './rng.js';
+
+export const WIND_ENCODING = {
+  r: 'hierarchy level (0 trunk, 0.33 branch, 0.66 twig, 1.0 leaf card)',
+  g: 'secondary/branch bend weight, accumulated down the hierarchy (0 at trunk, ~1 at twig tips)',
+  b: 'phase offset 0..1 (per branch, inherited + jittered by children/leaves)',
+  a: 'primary/trunk bend weight = (height / treeHeight)^2',
+};
+
+// ---------- Growth: space colonization ----------
+function sampleCrown(p, rng) {
+  const R = p.crownRadius, Hh = p.crownHeight;
+  for (let tries = 0; tries < 200; tries++) {
+    let x = rng.signed(), y = rng.signed(), z = rng.signed();
+    let ok = false;
+    const rr = x * x + y * y + z * z;
+    switch (p.crownShape) {
+      case 'cone': { const t = (y + 1) / 2; ok = x * x + z * z <= (1 - t) * (1 - t); break; }
+      case 'column': ok = x * x + z * z <= 1; break;
+      case 'umbrella': ok = rr <= 1 && y > -0.15; break;
+      case 'heart': { const t = (y + 1) / 2; const w = Math.sin(Math.PI * Math.pow(t, 0.7)); ok = x * x + z * z <= w * w; break; }
+      case 'box': ok = x ** 4 + y ** 4 + z ** 4 <= 1; break; // rounded box (hedges)
+      case 'dome': ok = rr <= 1 && y > -0.45; break; // low wide mound (bushes)
+      default: ok = rr <= 1;
+    }
+    if (!ok) continue;
+    if (p.hollow > 0 && rr < p.hollow * p.hollow && !['cone', 'column', 'box'].includes(p.crownShape)) continue;
+    return [x * R, p.trunkHeight + (y + 1) * 0.5 * Hh, z * R];
+  }
+  return [0, p.trunkHeight + Hh * 0.5, 0];
+}
+
+export function growSpaceColonization(p) {
+  const rng = makeRng(p.seed);
+  const nodes = [];
+  const di = p.influence, dk = p.kill, step = p.step;
+  const cell = di;
+  const grid = new Map();
+  const key = (x, y, z) => `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
+  const add = (pos, parent) => {
+    const i = nodes.length;
+    nodes.push({ pos, parent, children: [] });
+    if (parent >= 0) nodes[parent].children.push(i);
+    const k = key(pos[0], pos[1], pos[2]);
+    let a = grid.get(k); if (!a) grid.set(k, a = []); a.push(i);
+    return i;
+  };
+  const near = (pos, cb) => {
+    const cx = Math.floor(pos[0] / cell), cy = Math.floor(pos[1] / cell), cz = Math.floor(pos[2] / cell);
+    for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (let z = cz - 1; z <= cz + 1; z++) {
+      const a = grid.get(`${x},${y},${z}`); if (a) for (const i of a) cb(i);
+    }
+  };
+
+  const attr = [];
+  for (let i = 0; i < p.attractors; i++) attr.push(sampleCrown(p, rng));
+  let alive = attr.map(() => true);
+
+  // trunk(s): one stem, or a multi-stem clump fanning out from a hidden root (bushes)
+  const wob = p.trunkWobble ?? 0.05;
+  const anyNear = (pos) => attr.some((a, i) => alive[i] && v3.dist(a, pos) < di);
+  const stems = Math.max(1, Math.round(p.stems || 1));
+  const lean = p.lean || 0, gnarl = p.gnarl || 0, ph1 = rng() * 6.28, ph2 = rng() * 6.28;
+  const growStem = (start, outward, spreadLean) => {
+    let cur = start, guard = 0;
+    const tH = p.trunkHeight * (stems > 1 ? rng.range(0.6, 1.1) : 1);
+    while ((nodes[cur].pos[1] < tH || !anyNear(nodes[cur].pos)) && guard++ < 400) {
+      const pp = nodes[cur].pos, t = Math.min(1, pp[1] / Math.max(0.05, tH));
+      const d = v3.norm([
+        rng.signed() * wob + outward[0] * spreadLean * (1 - t) + lean * (1 - t * 0.7) + gnarl * Math.sin(pp[1] * 2.7 + ph1),
+        1,
+        rng.signed() * wob + outward[1] * spreadLean * (1 - t) + gnarl * Math.cos(pp[1] * 2.1 + ph2),
+      ]);
+      cur = add(v3.add(pp, v3.mul(d, step)), cur);
+      nodes[cur].stem = true;
+    }
+  };
+  const root = add([0, stems > 1 ? -0.02 : 0, 0], -1); nodes[root].stem = true;
+  if (stems === 1) growStem(root, [0, 0], 0);
+  else for (let s = 0; s < stems; s++) {
+    const a = (s / stems) * Math.PI * 2 + rng.signed() * 0.4, rad = (p.stemSpread ?? 0.12) * rng.range(0.4, 1);
+    const b = add([Math.cos(a) * rad, 0, Math.sin(a) * rad], root); nodes[b].stem = true;
+    growStem(b, [Math.cos(a), Math.sin(a)], p.stemLean ?? 0.6);
+  }
+
+  const trop = [0, p.tropism, 0];
+  let stale = 0;
+  for (let iter = 0; iter < p.maxIter; iter++) {
+    const acc = new Map();
+    for (let a = 0; a < attr.length; a++) {
+      if (!alive[a]) continue;
+      const ap = attr[a];
+      let best = -1, bd = di;
+      near(ap, (i) => { const d = v3.dist(ap, nodes[i].pos); if (d < bd) { bd = d; best = i; } });
+      if (best < 0) continue;
+      const dir = v3.norm(v3.sub(ap, nodes[best].pos));
+      const e = acc.get(best);
+      if (e) { e[0] += dir[0]; e[1] += dir[1]; e[2] += dir[2]; } else acc.set(best, dir.slice());
+    }
+    if (acc.size === 0) break;
+    const fresh = [];
+    for (const [ni, sum] of acc) {
+      if (v3.len(sum) < 1e-5) continue;
+      let dir = v3.norm(sum);
+      dir = v3.norm(v3.add(v3.add(dir, trop), v3.mul(rng.unitVec(), p.jitter)));
+      const np = v3.add(nodes[ni].pos, v3.mul(dir, step));
+      if (nodes[ni].children.some((c) => v3.dist(nodes[c].pos, np) < step * 0.35)) continue;
+      if (np[1] < 0.05) continue;
+      fresh.push(add(np, ni));
+      if (nodes.length > p.maxNodes) break;
+    }
+    if (!fresh.length || nodes.length > p.maxNodes) break;
+    let killed = 0;
+    for (let a = 0; a < attr.length; a++) {
+      if (!alive[a]) continue;
+      for (const f of fresh) if (v3.dist(attr[a], nodes[f].pos) < dk) { alive[a] = false; killed++; break; }
+    }
+    stale = killed ? 0 : stale + 1;
+    if (stale > 12) break;
+  }
+  return nodes;
+}
+
+// ---------- Growth: 3D L-system (turtle) ----------
+export function growLSystem(p) {
+  const rng = makeRng(p.seed);
+  const rules = {};
+  for (const line of String(p.rules).split(/[\n;]+/)) {
+    const m = line.trim().match(/^(\S)\s*(?:=|->|→)\s*(.*)$/);
+    if (m) rules[m[1]] = m[2].replace(/\s+/g, '');
+  }
+  let s = String(p.axiom).replace(/\s+/g, '');
+  for (let i = 0; i < p.iterations; i++) {
+    let o = '';
+    for (const ch of s) { o += rules[ch] ?? ch; if (o.length > 400000) break; }
+    s = o;
+    if (s.length > 400000) break;
+  }
+  const d = (p.angle * Math.PI) / 180;
+  const nodes = [{ pos: [0, 0, 0], parent: -1, children: [] }];
+  let st = { pos: [0, 0, 0], H: [0, 1, 0], L: [1, 0, 0], U: [0, 0, -1], node: 0, len: p.stepLen };
+  const stack = [];
+  const jit = ((p.jitter || 0) * Math.PI) / 180;
+  const trop = p.tropism || 0;
+  const turn = (a, axis, others) => others.map((k) => { st[k] = v3.rot(st[k], st[axis], a); });
+  for (const ch of s) {
+    switch (ch) {
+      case 'F': case 'G': case 'S': {
+        if (ch === 'S' && !p.drawS) break;
+        if (jit) { const ax = rng.unitVec(); st.H = v3.norm(v3.rot(st.H, ax, rng.signed() * jit)); }
+        if (trop) st.H = v3.norm(v3.add(st.H, [0, trop, 0]));
+        st.L = v3.norm(v3.sub(st.L, v3.mul(st.H, v3.dot(st.L, st.H))));
+        st.U = v3.cross(st.H, st.L);
+        st.pos = v3.add(st.pos, v3.mul(st.H, st.len));
+        if (st.pos[1] < 0) st.pos[1] = 0;
+        const i = nodes.length;
+        nodes.push({ pos: st.pos.slice(), parent: st.node, children: [] });
+        nodes[st.node].children.push(i);
+        st.node = i;
+        break;
+      }
+      case '+': turn(d, 'U', ['H', 'L']); break;
+      case '-': turn(-d, 'U', ['H', 'L']); break;
+      case '&': turn(d, 'L', ['H', 'U']); break;
+      case '^': turn(-d, 'L', ['H', 'U']); break;
+      case '\\': turn(d, 'H', ['L', 'U']); break;
+      case '/': turn(-d, 'H', ['L', 'U']); break;
+      case '|': turn(Math.PI, 'U', ['H', 'L']); break;
+      case '[': stack.push({ ...st, pos: st.pos.slice() }); st.len *= p.lengthDecay; break;
+      case ']': if (stack.length) st = stack.pop(); break;
+      case 'L': nodes[st.node].leaf = true; break;
+      default: break;
+    }
+    if (nodes.length > (p.maxNodes || 60000)) break;
+  }
+  return nodes;
+}
+
+// ---------- Meshing ----------
+function computeRadii(nodes, p) {
+  const r = new Float32Array(nodes.length);
+  const e = p.pipeExp || 2.3;
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    const ch = nodes[i].children;
+    if (!ch.length) r[i] = p.twigRadius;
+    else { let s = 0; for (const c of ch) s += Math.pow(r[c], e); r[i] = Math.max(p.twigRadius, Math.pow(s, 1 / e)); }
+  }
+  // optional global thickness scale
+  if (p.thickness && p.thickness !== 1) for (let i = 0; i < r.length; i++) r[i] = p.twigRadius + (r[i] - p.twigRadius) * p.thickness;
+  return r;
+}
+
+function buildChains(nodes, r) {
+  const chains = [];
+  const stack = [{ start: 0, level: 0, parentNode: -1 }];
+  while (stack.length) {
+    const { start, level, parentNode } = stack.pop();
+    const list = [];
+    let n = start;
+    for (;;) {
+      list.push(n);
+      const ch = nodes[n].children;
+      if (!ch.length) break;
+      let main = ch[0];
+      for (const c of ch) if (r[c] > r[main]) main = c;
+      for (const c of ch) if (c !== main) stack.push({ start: c, level: nodes[c].stem ? level : level + 1, parentNode: n });
+      n = main;
+    }
+    chains.push({ nodes: list, level, parentNode });
+  }
+  return chains;
+}
+
+function tubeMesh(out, pts, rad, segs, ringAttr, uRep, texWorld) {
+  const n = pts.length;
+  if (n < 2) return;
+  const T = [];
+  for (let i = 0; i < n; i++) {
+    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)];
+    T.push(v3.norm(v3.sub(b, a)));
+  }
+  let N = v3.perp(T[0]);
+  let vAcc = 0;
+  const base = out.vcount;
+  for (let i = 0; i < n; i++) {
+    if (i > 0) {
+      const ax = v3.cross(T[i - 1], T[i]);
+      const l = v3.len(ax);
+      if (l > 1e-6) N = v3.rot(N, v3.mul(ax, 1 / l), Math.atan2(l, v3.dot(T[i - 1], T[i])));
+      N = v3.norm(v3.sub(N, v3.mul(T[i], v3.dot(N, T[i]))));
+      vAcc += v3.dist(pts[i], pts[i - 1]);
+    }
+    const B = v3.cross(T[i], N);
+    const [wr, wg, wb] = ringAttr(i);
+    for (let j = 0; j <= segs; j++) {
+      const ang = (j / segs) * Math.PI * 2;
+      const dir = v3.add(v3.mul(N, Math.cos(ang)), v3.mul(B, Math.sin(ang)));
+      const pp = v3.add(pts[i], v3.mul(dir, rad[i]));
+      out.pos.push(pp[0], pp[1], pp[2]);
+      out.nrm.push(dir[0], dir[1], dir[2]);
+      out.uv.push((j / segs) * uRep, vAcc / texWorld);
+      out.wind.push(wr, wg, wb, 0); // alpha filled later from height
+      out.vcount++;
+    }
+  }
+  const row = segs + 1;
+  for (let i = 0; i < n - 1; i++) for (let j = 0; j < segs; j++) {
+    const a = base + i * row + j, b = a + 1, c = a + row, d = c + 1;
+    out.idx.push(a, b, c, b, d, c);
+  }
+}
+
+function newOut() { return { pos: new Buf(), nrm: new Buf(), uv: new Buf(), wind: new Buf(), idx: new Buf(Uint32Array), vcount: 0 }; }
+function finish(o, H) {
+  const pos = o.pos.out(), wind = o.wind.out();
+  for (let v = 0; v < o.vcount; v++) { const h = Math.max(0, pos[v * 3 + 1]) / H; wind[v * 4 + 3] = Math.min(1, h * h); }
+  return { position: pos, normal: o.nrm.out(), uv: o.uv.out(), wind, index: o.idx.out() };
+}
+
+/**
+ * nodes -> { bark, leaves, stats }. lod: 0..2 reduces radial segments, simplifies chains, culls twigs, thins leaf cards.
+ */
+// ---------- recursive branching (EZ-Tree, dgreenheck, MIT — re-implemented) ----------
+// Each level spawns `children` branches stratified along its parent from `start`, at `angle` from the parent,
+// with radial slots shuffled so height and azimuth are uncorrelated. Sections drift by `gnarl` (stronger on thin
+// wood), bend toward a growth `force` (phototropism / wind-swept / weeping with negative strength), and can be
+// pulled onto a `trellis` grid (espalier). Deciduous: each branch continues from its tip as the next level;
+// evergreen: no terminal shoot and child length shrinks toward the top (conical). Output = our node graph, so
+// pipe-model radii, leaf cards, puffing, LODs and impostors all work unchanged.
+export function trellisNearest(tr, q) {
+  const x0 = -tr.width / 2, x1 = tr.width / 2, y0 = 0, y1 = tr.height;
+  const cx = Math.max(x0, Math.min(x1, q[0])), cy = Math.max(y0, Math.min(y1, q[1]));
+  const hy = Math.min(y1, Math.max(y0, Math.round(cy / tr.spacing) * tr.spacing));
+  const vx = Math.min(x1, Math.max(x0, x0 + Math.round((cx - x0) / tr.spacing) * tr.spacing));
+  const a = [cx, hy, tr.z], b = [vx, cy, tr.z];
+  return v3.dist(q, a) < v3.dist(q, b) ? a : b;
+}
+export function growRecursive(p) {
+  const rng = makeRng(p.seed * 31 + 7);
+  const L = Math.max(0, Math.min(4, Math.round(p.levels ?? 3)));
+  const len = p.lengths || [4, 2.5, 1.2, 0.4], kids = p.children || [7, 6, 4], ang = p.angles || [0, 60, 50, 45];
+  const start = p.starts || [0, 0.35, 0.25, 0.2], gn = p.gnarls || [0.04, 0.08, 0.12, 0.15], secs = p.sections || [10, 7, 5, 3];
+  const ever = p.treeType === 'evergreen', fdir = v3.norm(p.forceDir || [0, 1, 0]), fs = p.force ?? 0;
+  const tr = p.trellis?.on ? p.trellis : null;
+  const nodes = [{ pos: [0, 0, 0], parent: -1, children: [] }];
+  const add = (pos, parent) => { const i = nodes.length; nodes.push({ pos, parent, children: [] }); nodes[parent].children.push(i); return i; };
+  const rotTo = (d, target, step) => { const ax = v3.cross(d, target), s = v3.len(ax); if (s < 1e-6) return d; const full = Math.atan2(s, v3.dot(d, target)); return v3.norm(v3.rot(d, v3.mul(ax, 1 / s), Math.max(-full, Math.min(full, step)))); };
+  const queue = [];
+  const stems = Math.max(1, Math.round(p.stems ?? 1));
+  for (let s = 0; s < stems; s++) {
+    const az = s * 2.39996 + rng() * 0.5, spread = stems > 1 ? (p.stemSpread ?? 0.1) : 0;
+    const base = stems > 1 ? add([Math.cos(az) * spread, 0, Math.sin(az) * spread], 0) : 0;
+    const lean = (p.lean ?? 0) + (stems > 1 ? (p.stemLean ?? 0.5) * 0.5 : 0);
+    queue.push({ node: base, dir: v3.norm([Math.cos(az) * Math.sin(lean), Math.cos(lean), Math.sin(az) * Math.sin(lean)]), length: len[0] * rng.range(0.85, 1.1), level: 0, rel: 1 });
+  }
+  let guard = 0;
+  while (queue.length && nodes.length < 24000 && guard++ < 20000) {
+    const b = queue.shift(), n = Math.max(2, Math.round(secs[Math.min(3, b.level)])), sl = b.length / n;
+    let d = b.dir, node = b.node; const sec = [{ node, dir: d }];
+    for (let i = 1; i <= n; i++) {
+      const t = i / n, rr = b.rel * (1 - 0.7 * t); // relative radius proxy (thin wood bends more)
+      const pos = v3.add(nodes[node].pos, v3.mul(d, sl));
+      if (pos[1] < 0) pos[1] = 0;
+      node = add(pos, node); sec.push({ node, dir: d });
+      const g = gn[Math.min(3, b.level)] * Math.max(1, 1 / Math.sqrt(Math.max(0.05, rr)));
+      d = v3.norm(v3.rot(d, v3.norm(v3.rot(v3.perp(d), d, rng() * 6.283)), rng.signed() * g));
+      if (fs) d = rotTo(d, fs > 0 ? fdir : v3.mul(fdir, -1), Math.abs(fs) / Math.max(0.08, rr) * 0.6);
+      if (b.level > 0 && (p.droop || p.climb)) { d = rotTo(d, [0, -1, 0], (p.droop ?? 0) * b.level * 0.06); d = rotTo(d, [0, 1, 0], (p.climb ?? 0) * t * t * 0.25); } // proctree: branches drop, tips climb back up
+      if (tr) { const q = trellisNearest(tr, pos), dist = v3.dist(q, pos); if (dist > 1e-3 && dist < tr.maxDist) d = rotTo(d, v3.norm(v3.sub(q, pos)), tr.strength * (1 - dist / tr.maxDist) / Math.max(0.08, rr));
+        if (tr.flatten) { const zz = d[2] * (1 - tr.flatten) + (tr.z + 0.06 - pos[2]) * tr.flatten * 0.8; d = v3.norm([d[0], d[1], zz]); } } // espalier: also train shoots into the trellis plane
+    }
+    if (b.level >= L) continue;
+    const lv = b.level + 1, cnt = Math.max(0, Math.round(kids[Math.min(2, b.level)] * (b.level === 0 ? 1 : rng.range(0.8, 1.2))));
+    const st = start[Math.min(3, lv)], slots = shuffle([...Array(cnt).keys()], rng), off = rng();
+    for (let k = 0; k < cnt; k++) {
+      const tpos = st + ((k + rng()) / cnt) * (1 - st), si = Math.min(sec.length - 1, Math.max(1, Math.round(tpos * (sec.length - 1))));
+      const pd = sec[si].dir, az = 2 * Math.PI * (off + (slots[k] + rng.signed() * 0.5) / cnt);
+      const side = v3.norm(v3.rot(v3.perp(pd), pd, az)), a = (ang[Math.min(3, lv)] * Math.PI) / 180 * rng.range(0.85, 1.15);
+      const cd = v3.norm(v3.add(v3.mul(pd, Math.cos(a)), v3.mul(side, Math.sin(a))));
+      queue.push({ node: sec[si].node, dir: cd, length: len[Math.min(3, lv)] * rng.range(0.8, 1.15) * (ever ? Math.max(0.15, 1 - tpos) : 1), level: lv, rel: b.rel * 0.6 * (1 - 0.7 * tpos) });
+    }
+    if (!ever) queue.push({ node: sec[sec.length - 1].node, dir: sec[sec.length - 1].dir, length: len[Math.min(3, lv)] * 0.8, level: lv, rel: b.rel * 0.3 });
+  }
+  return nodes;
+}
+// trellis lattice as bark-like geometry (rigid: zero wind weights)
+export function trellisMesh(tr, lod = 0) {
+  const P = [], N = [], U = [], W = [], C = [], I = [], r = tr.radius ?? 0.02, seg = lod >= 2 ? 4 : 6;
+  const bar = (a, b) => {
+    const d = v3.norm(v3.sub(b, a)), e1 = v3.perp(d), e2 = v3.cross(d, e1), base = P.length / 3, Lb = v3.dist(a, b);
+    for (const [q, v] of [[a, 0], [b, 1]]) for (let j = 0; j <= seg; j++) { const t = (j / seg) * Math.PI * 2, n = v3.add(v3.mul(e1, Math.cos(t)), v3.mul(e2, Math.sin(t))); const pp = v3.add(q, v3.mul(n, r)); P.push(...pp); N.push(...n); U.push(j / seg, v * Lb); W.push(0, 0, 0, 0); C.push(0.55, 0.38, 0.24); }
+    for (let j = 0; j < seg; j++) { const a0 = base + j, b0 = base + j + 1, c0 = base + seg + 1 + j, d0 = c0 + 1; I.push(a0, b0, c0, b0, d0, c0); }
+  };
+  for (let y = 0; y <= tr.height + 1e-6; y += tr.spacing) bar([-tr.width / 2, y, tr.z], [tr.width / 2, y, tr.z]);
+  for (let x = -tr.width / 2; x <= tr.width / 2 + 1e-6; x += tr.spacing) bar([x, 0, tr.z], [x, tr.height, tr.z]);
+  return { position: new Float32Array(P), normal: new Float32Array(N), uv: new Float32Array(U), wind: new Float32Array(W), color: new Float32Array(C), index: new Uint32Array(I) };
+}
+
+// godot-vegetator idea: "interpolate" extra leaves between neighbouring leaf cards, so a sparse branch structure
+// still gets a dense, continuous canopy. Copies a card, moves it to a midpoint between it and a nearby card, spins it.
+export function interpolateLeaves(L, amount, seed = 1) {
+  const stride = L.cardStride || 4, nCards = Math.floor(L.position.length / 3 / stride);
+  if (!nCards || amount <= 0) return L;
+  const ipc = Math.round(L.index.length / nCards), add = Math.round(nCards * amount), rng = makeRng(seed * 97 + 3);
+  const cen = new Float32Array(nCards * 3);
+  for (let c = 0; c < nCards; c++) for (let v = 0; v < stride; v++) for (let q = 0; q < 3; q++) cen[c * 3 + q] += L.position[(c * stride + v) * 3 + q] / stride;
+  const cell = 0.25, grid = new Map(), key = (x, y, z) => `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
+  for (let c = 0; c < nCards; c++) { const k = key(cen[c * 3], cen[c * 3 + 1], cen[c * 3 + 2]); (grid.get(k) || grid.set(k, []).get(k)).push(c); }
+  const P = Array.from(L.position), N = Array.from(L.normal), U = Array.from(L.uv), W = Array.from(L.wind), Cc = Array.from(L.color), I = Array.from(L.index);
+  for (let n = 0; n < add; n++) {
+    const i = Math.floor(rng() * nCards), cx = cen[i * 3], cy = cen[i * 3 + 1], cz = cen[i * 3 + 2];
+    let j = -1, bd = 1e9;
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) for (const c of grid.get(`${Math.floor(cx / cell) + dx},${Math.floor(cy / cell) + dy},${Math.floor(cz / cell) + dz}`) || []) { if (c === i) continue; const d = (cen[c * 3] - cx) ** 2 + (cen[c * 3 + 1] - cy) ** 2 + (cen[c * 3 + 2] - cz) ** 2; if (d < bd && rng() < 0.7) { bd = d; j = c; } }
+    if (j < 0) continue;
+    const t = rng.range(0.35, 0.65), tx = (cen[j * 3] - cx) * t, ty = (cen[j * 3 + 1] - cy) * t, tz = (cen[j * 3 + 2] - cz) * t;
+    const ang = rng.signed() * Math.PI, ca = Math.cos(ang), sa = Math.sin(ang), sc = rng.range(0.8, 1.05), base = P.length / 3;
+    for (let v = 0; v < stride; v++) {
+      const o = (i * stride + v) * 3, lx = (P[o] - cx) * sc, ly = (P[o + 1] - cy) * sc, lz = (P[o + 2] - cz) * sc;
+      P.push(cx + tx + lx * ca + lz * sa, cy + ty + ly, cz + tz - lx * sa + lz * ca);
+      N.push(N[o] * ca + N[o + 2] * sa, N[o + 1], -N[o] * sa + N[o + 2] * ca);
+      U.push(U[(i * stride + v) * 2], U[(i * stride + v) * 2 + 1]);
+      for (let q = 0; q < 4; q++) W.push(W[(i * stride + v) * 4 + q]);
+      for (let q = 0; q < 3; q++) Cc.push(Cc[o + q] * 0.88); // interpolated leaves sit inside → a touch darker
+    }
+    const first = Math.min(...Array.from({ length: ipc }, (_, k) => L.index[i * ipc + k]));
+    for (let k = 0; k < ipc; k++) I.push(L.index[i * ipc + k] - first + base);
+  }
+  return { ...L, position: new Float32Array(P), normal: new Float32Array(N), uv: new Float32Array(U), wind: new Float32Array(W), color: new Float32Array(Cc), index: new Uint32Array(I) };
+}
+export function meshTree(nodes, p, lod = 0) {
+  const rng = makeRng(p.seed * 7 + 13);
+  const r = computeRadii(nodes, p);
+  const chains = buildChains(nodes, r);
+  let H = 0.01; for (const n of nodes) H = Math.max(H, n.pos[1]);
+  // crown centre for spherical leaf normals
+  let cc = [0, 0, 0], cn = 0;
+  for (const n of nodes) if (!n.children.length) { cc = v3.add(cc, n.pos); cn++; }
+  cc = cn ? v3.mul(cc, 1 / cn) : [0, H * 0.6, 0];
+
+  const segMul = [1, 0.6, 0.4, 0.3][lod] ?? 0.3;
+  const simp = ((p.simplify || 4) * ([1, 2.5, 5, 8][lod] ?? 8) * Math.PI) / 180;
+  const cullR = p.twigRadius * ([0, 1.25, 2.0, 3.0][lod] ?? 3.0);
+  const rootR = r[0];
+  const info = new Array(nodes.length); // {g, phase, level}
+  const levelK = [0, 0.6, 0.3, 0.15];
+  const texWorld = p.barkTexWorld || 1;
+  const bark = newOut();
+  let tris = 0, chainCount = 0;
+  // chains are produced parent-first (stack pop order guarantees parent node info exists before child chain)
+  chains.sort((a, b) => a.level - b.level);
+  for (const ch of chains) {
+    const par = ch.parentNode >= 0 ? info[ch.parentNode] : null;
+    const gAttach = par ? par.g : 0;
+    const phase = par ? (ch.level === 1 ? rng() : (par.phase + rng.signed() * 0.12 + 1) % 1) : 0;
+    // chain length
+    const ids = ch.parentNode >= 0 ? [ch.parentNode, ...ch.nodes] : ch.nodes;
+    let total = 0; const cum = [0];
+    for (let i = 1; i < ids.length; i++) { total += v3.dist(nodes[ids[i]].pos, nodes[ids[i - 1]].pos); cum.push(total); }
+    const k = levelK[Math.min(ch.level, 3)];
+    ids.forEach((id, i) => {
+      if (ch.parentNode >= 0 && i === 0) return;
+      const t = total > 0 ? cum[i] / total : 0;
+      info[id] = { g: ch.level === 0 ? 0 : Math.min(1, gAttach + t * k), phase, level: ch.level };
+    });
+    if (ch.level > 0 && r[ch.nodes[0]] < cullR) continue;
+    // simplify: keep ends, branching points, bends
+    const keep = [];
+    let skipped = 0;
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      if (i === 0 || i === ids.length - 1) { keep.push(i); continue; }
+      const dir = v3.norm(v3.sub(nodes[ids[i + 1]].pos, nodes[id].pos));
+      const prevKept = nodes[ids[keep[keep.length - 1]]].pos;
+      const dPrev = v3.norm(v3.sub(nodes[id].pos, prevKept));
+      const ang = Math.acos(Math.max(-1, Math.min(1, v3.dot(dir, dPrev))));
+      const branching = nodes[id].children.length > 1;
+      if (ang > simp || skipped >= (lod ? 8 : 4) || (branching && lod === 0) || (ch.level === 0 && nodes[id].pos[1] < H * 0.08)) { keep.push(i); skipped = 0; } else skipped++;
+    }
+    const pts = [], rad = [], attr = [];
+    for (const i of keep) {
+      const id = ids[i];
+      let rr = (ch.parentNode >= 0 && i === 0) ? r[ch.nodes[0]] : r[id];
+      const y = nodes[id].pos[1];
+      if (ch.level === 0) rr *= 1 + (p.flare || 0) * Math.pow(Math.max(0, 1 - y / (0.18 * H)), 2);
+      pts.push(nodes[id].pos);
+      rad.push(rr);
+      const inf = info[id] || { g: gAttach };
+      attr.push([Math.min(ch.level, 3) / 3, inf.g, phase]);
+    }
+    if (ch.level === 0) { pts.unshift(v3.add(pts[0], [0, -0.08, 0])); rad.unshift(rad[0]); attr.unshift(attr[0]); }
+    rad[rad.length - 1] *= 0.35;
+    const baseSegs = p.radialSegs || 10;
+    const segs = Math.max(3, Math.round(baseSegs * segMul * Math.pow(0.72, Math.min(ch.level, 4)) * Math.max(0.6, Math.min(1.4, Math.sqrt(rad[0] / Math.max(1e-4, rootR)) * 1.6))));
+    const uRep = Math.max(1, Math.round((2 * Math.PI * rad[0]) / texWorld * 2));
+    const before = bark.idx.n;
+    tubeMesh(bark, pts, rad, segs, (i) => attr[i], uRep, texWorld);
+    tris += (bark.idx.n - before) / 3;
+    chainCount++;
+  }
+
+  // ----- leaves: cards grow from twigs (phyllotaxis), atlas variants, optional hanging strands -----
+  const leaves = newOut();
+  const leafVar = []; // per card: tint factor, isFlower
+  let cards = 0;
+  const densMul = [1, 0.5, 0.25, 0.12][lod] ?? 0.12;
+  const sizeMul = 1 / Math.sqrt(densMul) * (lod ? 0.85 : 1);
+  const crossed = p.crossedCards && lod < 2;
+  const stride = crossed ? 8 : 4;
+  const per = Math.max(1, Math.round(p.leavesPerNode || 1));
+  const GOLD = (137.508 * Math.PI) / 180;
+  const leafAng = ((p.leafAngle ?? 50) * Math.PI) / 180;
+  const aspect = p.leafAspect ?? 1;
+  const cell = (v) => [(v % 2) * 0.5, Math.floor(v / 2) * 0.5];
+  if (p.leaves) {
+    for (let i = 1; i < nodes.length; i++) {
+      const n = nodes[i];
+      if (n.stem) continue;
+      const terminal = !n.children.length || n.leaf;
+      const twig = r[i] < p.leafMaxRadius;
+      if (!(terminal || twig)) continue;
+      const par = nodes[n.parent] || n;
+      const t = v3.norm(v3.sub(n.pos, par.pos));
+      const out = v3.norm(v3.sub(n.pos, cc));
+      const inf = info[i] || { g: 1, phase: rng() };
+      const basePerp = v3.perp(t);
+      for (let k = 0; k < per; k++) {
+        if (rng() > p.leafDensity * densMul * (terminal ? 1.6 : 1)) continue;
+        const s = p.leafSize * rng.range(0.75, 1.25) * sizeMul, w = s * aspect;
+        const side = v3.rot(basePerp, t, i * GOLD + (k * Math.PI * 2) / per + rng.signed() * 0.3);
+        let up;
+        if (p.leafHang) up = v3.norm(v3.add([0, -1, 0], v3.mul(side, 0.12 + rng() * 0.15)));
+        else up = v3.norm(v3.add(v3.add(v3.mul(t, Math.cos(leafAng)), v3.mul(side, Math.sin(leafAng))), [rng.signed() * 0.15, -(p.leafDroop || 0) + rng.signed() * 0.1, rng.signed() * 0.15]));
+        const want = v3.norm(v3.lerp([0, 1, 0], out, 0.55));
+        let right = v3.cross(up, want); if (v3.len(right) < 1e-3) right = v3.perp(up);
+        right = v3.norm(v3.rot(v3.norm(right), up, rng.signed() * 0.5));
+        const quads = crossed ? [right, v3.norm(v3.cross(up, right))] : [right];
+        const flower = (p.flowerRatio || 0) > 0 && rng() < p.flowerRatio;
+        const variant = flower ? 3 : Math.floor(rng() * ((p.flowerRatio || 0) > 0 ? 3 : 4));
+        const [cu, cv] = cell(variant);
+        const ph = (inf.phase + rng() * 0.1) % 1;
+        const base0 = v3.add(n.pos, v3.mul(up, s * 0.04));
+        for (const rt of quads) {
+          let fn = v3.cross(rt, up);
+          if (v3.dot(fn, want) < 0) fn = v3.mul(fn, -1);
+          const base = leaves.vcount;
+          const corners = [
+            [v3.add(base0, v3.mul(rt, -w / 2)), 0, 0],
+            [v3.add(base0, v3.mul(rt, w / 2)), 1, 0],
+            [v3.add(v3.add(base0, v3.mul(rt, -w / 2)), v3.mul(up, s)), 0, 1],
+            [v3.add(v3.add(base0, v3.mul(rt, w / 2)), v3.mul(up, s)), 1, 1],
+          ];
+          for (const [cp, u, vv] of corners) {
+            const sn = v3.norm(v3.sub(cp, cc));
+            const nn = v3.norm(v3.lerp(fn, sn, p.normalBlend ?? 0.7));
+            leaves.pos.push(cp[0], cp[1], cp[2]);
+            leaves.nrm.push(nn[0], nn[1], nn[2]);
+            leaves.uv.push(cu + 0.008 + u * 0.484, cv + 0.008 + vv * 0.484);
+            leaves.wind.push(1, inf.g, ph, 0);
+            leaves.vcount++;
+          }
+          leaves.idx.push(base, base + 1, base + 2, base + 2, base + 1, base + 3);
+          leafVar.push([rng.signed() * (p.leafTintVar ?? 0.25), rng.range(0.88, 1.08), flower]);
+        }
+        cards++;
+      }
+    }
+  }
+  const barkOut = finish(bark, H);
+  const leafOut = finish(leaves, H);
+  leafOut.cardStride = stride;
+  bakeColors(barkOut, leafOut, leafVar, p, H);
+  const fill = (p.leafFill ?? 0) * (lod === 0 ? 1 : lod === 1 ? 0.5 : 0);
+  const leavesF = fill > 0 ? Object.assign(interpolateLeaves(leafOut, fill, p.seed), { cardStride: stride }) : leafOut;
+  if (fill > 0) cards = Math.floor(leavesF.position.length / 3 / stride);
+  return {
+    bark: barkOut, leaves: leavesF, height: H, crownCenter: cc,
+    stats: { nodes: nodes.length, chains: chainCount, barkTris: tris, leafCards: cards, leafTris: leaves.idx.n / 3 },
+  };
+}
+
+// Baked vertex colour (COLOR_0): ambient occlusion from depth inside the crown + per-card tint variation.
+function bakeColors(bark, leaves, leafVar, p, H) {
+  const ao = p.ao ?? 0.75;
+  const L = leaves.position;
+  let mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < L.length; i += 3) for (let k = 0; k < 3; k++) { mn[k] = Math.min(mn[k], L[i + k]); mx[k] = Math.max(mx[k], L[i + k]); }
+  const has = L.length > 0;
+  const c = has ? mn.map((v, k) => (v + mx[k]) / 2) : [0, H * 0.6, 0];
+  const e = has ? mn.map((v, k) => Math.max(0.05, (mx[k] - v) / 2)) : [1, 1, 1];
+  const depth = (x, y, z) => Math.hypot((x - c[0]) / e[0], (y - c[1]) / e[1], (z - c[2]) / e[2]); // 0 centre .. ~1 crown surface
+  const sm = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const lc = new Float32Array(L.length);
+  for (let v = 0; v < L.length / 3; v++) {
+    const [tv, br, flower] = leafVar[Math.floor(v / 4)] || [0, 1, false];
+    let occ = 0.28 + 0.72 * sm(0.1, 1.0, depth(L[v * 3], L[v * 3 + 1], L[v * 3 + 2]));
+    occ *= 0.85 + 0.15 * Math.min(1, L[v * 3 + 1] / H);
+    const a = 1 - ao * (1 - occ) * (flower ? 0.5 : 1);
+    const tint = flower ? [1, 1, 1] : [1 + 0.28 * tv, 1 + 0.1 * tv, 1 - 0.22 * tv];
+    for (let k = 0; k < 3; k++) lc[v * 3 + k] = Math.min(1, a * br * tint[k]);
+  }
+  leaves.color = lc;
+  const B = bark.position, bc = new Float32Array(B.length);
+  for (let v = 0; v < B.length / 3; v++) {
+    const y = B[v * 3 + 1];
+    let occ = has ? 0.45 + 0.55 * sm(0.2, 1.1, depth(B[v * 3], y, B[v * 3 + 2])) : 1;
+    if (has) occ = Math.max(occ, 1 - sm(mn[1] - 0.4, mn[1] + 0.3, y)); // trunk below the crown stays lit
+    occ *= 0.62 + 0.38 * Math.min(1, Math.max(0, y) / 0.35); // soil contact darkening
+    const a = 1 - ao * (1 - occ);
+    bc[v * 3] = bc[v * 3 + 1] = bc[v * 3 + 2] = a;
+  }
+  bark.color = bc;
+}
+
+export const TREE_PRESETS = {
+  // ---- trees ----
+  'Broadleaf (oak)': { mode: 'sc', seed: 7, attractors: 1400, crownShape: 'ellipsoid', crownRadius: 3.2, crownHeight: 4.2, hollow: 0.45, trunkHeight: 2.2, influence: 1.6, kill: 0.42, step: 0.2, tropism: 0.02, jitter: 0.2, twigRadius: 0.012, thickness: 1.0, flare: 0.8, radialSegs: 12, leaves: true, crossedCards: true, normalBlend: 0.75, simplify: 4, maxIter: 220, maxNodes: 9000, pipeExp: 2.3, barkTexWorld: 1, ao: 0.75, leafTintVar: 0.25, leavesPerNode: 2, leafAngle: 50, leafAspect: 1, lean: 0, stems: 1, leafSize: 0.36, leafDensity: 0.5, leafMaxRadius: 0.03, leafDroop: 0.1, gnarl: 0.12, leafStyle: 'broadleaf', barkStyle: 'oak', leafHue: 105 },
+  'Autumn maple': { mode: 'sc', seed: 31, attractors: 1300, crownShape: 'ellipsoid', crownRadius: 2.8, crownHeight: 4.4, hollow: 0.4, trunkHeight: 2, influence: 1.5, kill: 0.4, step: 0.2, tropism: 0.03, jitter: 0.22, twigRadius: 0.012, thickness: 1.0, flare: 0.8, radialSegs: 12, leaves: true, crossedCards: true, normalBlend: 0.75, simplify: 4, maxIter: 220, maxNodes: 9000, pipeExp: 2.3, barkTexWorld: 1, ao: 0.75, leavesPerNode: 2, leafAngle: 50, leafAspect: 1, lean: 0, gnarl: 0, stems: 1, leafSize: 0.34, leafDensity: 0.5, leafMaxRadius: 0.03, leafDroop: 0.05, leafTintVar: 0.9, leafStyle: 'maple', barkStyle: 'oak', leafHue: 24 },
+  'Birch (tall)': { mode: 'sc', seed: 21, attractors: 900, crownShape: 'heart', crownRadius: 1.7, crownHeight: 5.5, hollow: 0.3, trunkHeight: 3.2, influence: 1.3, kill: 0.36, step: 0.18, tropism: -0.06, jitter: 0.25, leaves: true, crossedCards: true, normalBlend: 0.75, simplify: 4, maxIter: 220, maxNodes: 9000, barkTexWorld: 1, ao: 0.75, leafTintVar: 0.25, leavesPerNode: 2, leafAngle: 50, leafAspect: 1, gnarl: 0, stems: 1, twigRadius: 0.008, thickness: 0.8, flare: 0.4, radialSegs: 10, leafSize: 0.24, leafDensity: 0.55, leafMaxRadius: 0.022, leafDroop: 0.35, pipeExp: 2.5, lean: 0.12, leafStyle: 'broadleaf', barkStyle: 'birch', leafHue: 95 },
+  'Weeping willow': { mode: 'sc', seed: 12, attractors: 1100, crownShape: 'umbrella', crownRadius: 3, crownHeight: 3.2, hollow: 0.5, trunkHeight: 2.4, influence: 1.5, kill: 0.4, step: 0.2, tropism: -0.1, jitter: 0.2, twigRadius: 0.012, thickness: 1.0, radialSegs: 12, leaves: true, crossedCards: true, simplify: 4, maxIter: 220, maxNodes: 9000, pipeExp: 2.3, barkTexWorld: 1, ao: 0.75, leafTintVar: 0.25, leafAngle: 50, lean: 0, stems: 1, leafSize: 1.1, leafDensity: 0.55, leafMaxRadius: 0.03, leafHang: true, leafAspect: 0.32, leavesPerNode: 2, normalBlend: 0.85, gnarl: 0.18, flare: 1, leafStyle: 'willow', barkStyle: 'oak', leafHue: 88 },
+  'Conifer': { mode: 'sc', seed: 3, attractors: 1600, crownShape: 'cone', crownRadius: 2.2, crownHeight: 7, hollow: 0, trunkHeight: 0.8, influence: 1.1, kill: 0.3, step: 0.16, tropism: -0.12, jitter: 0.12, leaves: true, crossedCards: true, simplify: 4, barkTexWorld: 1, ao: 0.75, leavesPerNode: 2, lean: 0, gnarl: 0, stems: 1, twigRadius: 0.008, thickness: 1.2, flare: 0.5, radialSegs: 10, leafSize: 0.5, leafDensity: 0.7, leafMaxRadius: 0.025, leafDroop: 0.35, leafAngle: 20, leafAspect: 0.85, normalBlend: 0.8, maxIter: 300, maxNodes: 12000, pipeExp: 2.2, leafStyle: 'needle', barkStyle: 'pine', leafHue: 130, leafTintVar: 0.12 },
+  'L-system: ABOP tree': { mode: 'ls', seed: 5, axiom: 'FFFA', rules: 'A=[&FL!A]/////[&FL!A]///////[&FL!A]\nF=S/////F\nS=F', iterations: 6, angle: 22.5, stepLen: 0.2, lengthDecay: 0.86, jitter: 6, tropism: -0.03, thickness: 1.0, leaves: true, crossedCards: true, normalBlend: 0.75, maxIter: 220, barkTexWorld: 1, ao: 0.75, leafTintVar: 0.25, leavesPerNode: 2, leafAngle: 50, leafAspect: 1, lean: 0, gnarl: 0, stems: 1, twigRadius: 0.01, flare: 0.6, radialSegs: 10, leafSize: 0.32, leafDensity: 0.55, leafMaxRadius: 0.03, leafDroop: 0.15, simplify: 3, pipeExp: 2.2, maxNodes: 60000, leafStyle: 'broadleaf', barkStyle: 'oak', leafHue: 110 },
+  // ---- bushes ----
+  'Rounded shrub': { mode: 'sc', seed: 11, attractors: 900, crownShape: 'dome', crownRadius: 1.1, crownHeight: 1.5, hollow: 0.45, trunkHeight: 0.12, influence: 0.8, kill: 0.2, step: 0.08, tropism: 0.02, jitter: 0.3, thickness: 1.0, leaves: true, crossedCards: true, normalBlend: 0.75, maxIter: 220, pipeExp: 2.3, ao: 0.75, leafTintVar: 0.25, leavesPerNode: 2, leafAngle: 50, leafAspect: 1, lean: 0, gnarl: 0, twigRadius: 0.005, flare: 0.1, radialSegs: 7, simplify: 5, maxNodes: 9000, barkTexWorld: 0.4, leafSize: 0.2, leafDensity: 0.65, leafMaxRadius: 0.018, leafDroop: 0.05, stems: 5, stemSpread: 0.12, stemLean: 0.9, leafStyle: 'broadleaf', barkStyle: 'smooth', leafHue: 115 },
+  'Boxwood hedge': { mode: 'sc', seed: 4, attractors: 1500, crownShape: 'box', crownRadius: 0.9, crownHeight: 1.2, hollow: 0, trunkHeight: 0.08, influence: 0.6, kill: 0.16, step: 0.07, tropism: 0.0, jitter: 0.35, thickness: 1.0, leaves: true, crossedCards: true, maxIter: 220, pipeExp: 2.3, ao: 0.75, leafAngle: 50, leafAspect: 1, lean: 0, gnarl: 0, twigRadius: 0.004, flare: 0.05, radialSegs: 6, simplify: 6, maxNodes: 12000, barkTexWorld: 0.3, leafSize: 0.13, leafDensity: 0.75, leafMaxRadius: 0.014, leavesPerNode: 3, normalBlend: 0.85, stems: 6, stemSpread: 0.25, stemLean: 0.5, leafStyle: 'small', barkStyle: 'smooth', leafHue: 120, leafTintVar: 0.15 },
+  'Flowering bush': { mode: 'sc', seed: 19, attractors: 900, crownShape: 'dome', crownRadius: 1, crownHeight: 1.4, hollow: 0.4, trunkHeight: 0.1, influence: 0.8, kill: 0.2, step: 0.08, tropism: 0.03, jitter: 0.3, thickness: 1.0, leaves: true, crossedCards: true, normalBlend: 0.75, maxIter: 220, pipeExp: 2.3, ao: 0.75, leafTintVar: 0.25, leavesPerNode: 2, leafAngle: 50, leafAspect: 1, lean: 0, gnarl: 0, twigRadius: 0.005, flare: 0.1, radialSegs: 7, simplify: 5, maxNodes: 9000, barkTexWorld: 0.4, leafSize: 0.22, leafDensity: 0.6, leafMaxRadius: 0.018, stems: 4, stemSpread: 0.1, stemLean: 0.8, flowerRatio: 0.3, leafStyle: 'flowering', barkStyle: 'smooth', leafHue: 110, flowerHue: 330 },
+  'Fern clump': { mode: 'ls', seed: 2, axiom: '[&&X]/////[&&X]/////[&&&X]/////[&&X]/////[&&X]/////[&X]', rules: 'X=F+[[X]-X]-F[-FX]+X\nF=FF', iterations: 4, angle: 25, stepLen: 0.045, lengthDecay: 0.95, jitter: 5, tropism: 0.015, thickness: 1.0, leaves: true, maxIter: 220, ao: 0.75, lean: 0, gnarl: 0, stems: 1, twigRadius: 0.003, flare: 0, radialSegs: 5, leafSize: 0.13, leafDensity: 0.55, leafMaxRadius: 0.008, crossedCards: false, normalBlend: 0.5, leafAngle: 70, leafAspect: 0.8, leavesPerNode: 2, simplify: 6, pipeExp: 2.4, barkTexWorld: 0.3, maxNodes: 60000, leafStyle: 'fern', barkStyle: 'smooth', leafHue: 105, leafTintVar: 0.15 },
+};
+// bushes: every bush defaults to a short trunk (multi-stem clump from the ground)
+export const BUSH_DEFAULTS = { mode: 'sc', trunkHeight: 0.1, stems: 5, stemSpread: 0.12, stemLean: 0.8, twigRadius: 0.005, flare: 0.1, radialSegs: 7, simplify: 5, maxNodes: 9000, barkTexWorld: 0.4, barkStyle: 'smooth', hollow: 0.4, influence: 0.8, kill: 0.2, step: 0.08, jitter: 0.3, tropism: 0.02 };
+const B = (o) => ({ ...TREE_PRESETS['Rounded shrub'], ...BUSH_DEFAULTS, ...o });
+Object.assign(TREE_PRESETS, {
+  'Juniper': B({ seed: 41, attractors: 1200, crownShape: 'dome', crownRadius: 1.3, crownHeight: 1.1, hollow: 0.2, stems: 7, stemLean: 1.2, tropism: -0.02, leafStyle: 'needle', leafHue: 150, leafSize: 0.3, leafDensity: 0.75, leafAngle: 20, leafAspect: 0.85, leafTintVar: 0.1, leafMaxRadius: 0.018, barkStyle: 'pine' }),
+  'Hydrangea': B({ seed: 23, attractors: 900, crownShape: 'dome', crownRadius: 1.0, crownHeight: 1.2, stems: 8, leafStyle: 'hydrangea', leafHue: 112, leafSize: 0.3, leafDensity: 0.5, leafMaxRadius: 0.02, flowerRatio: 0.28, flowerHue: 215 }),
+  'Holly': B({ seed: 8, attractors: 1100, crownShape: 'cone', crownRadius: 0.9, crownHeight: 1.8, hollow: 0, stems: 3, stemLean: 0.3, leafStyle: 'holly', leafHue: 125, leafSize: 0.2, leafDensity: 0.7, leafMaxRadius: 0.016, flowerRatio: 0.15, flowerHue: 358, leafTintVar: 0.1 }),
+  'Blueberry': B({ seed: 15, attractors: 800, crownShape: 'dome', crownRadius: 0.8, crownHeight: 0.9, stems: 6, gnarl: 0.15, leafStyle: 'berry', leafHue: 105, leafSize: 0.18, leafDensity: 0.6, leafMaxRadius: 0.014, flowerRatio: 0.22, flowerHue: 228 }),
+  'Rose bush': B({ seed: 27, attractors: 850, crownShape: 'umbrella', crownRadius: 1.1, crownHeight: 1.3, stems: 6, stemLean: 1.5, tropism: -0.06, leafStyle: 'flowering', leafHue: 115, leafSize: 0.2, leafDensity: 0.55, leafMaxRadius: 0.016, flowerRatio: 0.3, flowerHue: 352 }),
+  'Sage scrub': B({ seed: 33, attractors: 700, crownShape: 'dome', crownRadius: 1.2, crownHeight: 0.8, hollow: 0.3, stems: 9, stemLean: 1.4, gnarl: 0.3, barkStyle: 'oak', leafStyle: 'sage', leafHue: 95, leafSize: 0.22, leafDensity: 0.6, leafMaxRadius: 0.016, leafTintVar: 0.12, ao: 0.6 }),
+  'Azalea': B({ seed: 52, attractors: 1000, crownShape: 'dome', crownRadius: 0.9, crownHeight: 1.0, hollow: 0.35, stems: 6, leafStyle: 'flowering', leafHue: 118, leafSize: 0.17, leafDensity: 0.7, leafMaxRadius: 0.015, leavesPerNode: 3, flowerRatio: 0.5, flowerHue: 318 }),
+});
+// ---- recursive-branching presets (EZ-Tree model) ----
+const R = (o) => ({ ...TREE_PRESETS['Broadleaf (oak)'], mode: 'rec', treeType: 'deciduous', levels: 3, stems: 1, lean: 0, forceDir: [0, 1, 0], force: 0.01, trellis: { on: false }, simplify: 2, ...o });
+const TR = (o) => ({ on: true, show: true, flatten: 0.6, z: -0.12, width: 3.2, height: 2.6, spacing: 0.5, strength: 0.07, maxDist: 1.4, radius: 0.018, ...o });
+Object.assign(TREE_PRESETS, {
+  'Ash (recursive)': R({ seed: 12, lengths: [4.5, 3.0, 1.3, 0.45], children: [8, 5, 4], angles: [0, 55, 50, 40], starts: [0, 0.45, 0.3, 0.2], gnarls: [0.03, 0.08, 0.12, 0.15], sections: [10, 7, 5, 3], leafSize: 0.32, leafDensity: 0.55, leafMaxRadius: 0.028 }),
+  'Aspen (recursive)': R({ seed: 5, lengths: [8, 2.0, 0.9, 0.3], children: [16, 4, 3], angles: [0, 40, 45, 40], starts: [0, 0.5, 0.25, 0.2], gnarls: [0.02, 0.1, 0.14, 0.15], sections: [14, 6, 4, 3], barkStyle: 'aspen', leafHue: 85, leafSize: 0.26, leafMaxRadius: 0.024, pipeExp: 2.5 }),
+  'Pine (evergreen recursive)': R({ seed: 9, treeType: 'evergreen', levels: 2, lengths: [9, 3.2, 0.7], children: [44, 7], angles: [0, 100, 45], starts: [0, 0.25, 0.1], gnarls: [0.015, 0.05, 0.1], sections: [16, 6, 3], force: -0.004, leafStyle: 'needle', barkStyle: 'pine', leafHue: 140, leafSize: 0.34, leafDensity: 0.7, leafAngle: 25, leafMaxRadius: 0.03, leafTintVar: 0.12 }),
+  'Norway spruce (drop + climb)': R({ seed: 31, treeType: 'evergreen', levels: 2, lengths: [10, 3.4, 0.8], children: [48, 8], angles: [0, 95, 50], starts: [0, 0.2, 0.15], gnarls: [0.01, 0.04, 0.1], sections: [16, 8, 3], force: 0, droop: 0.9, climb: 0.8, leafStyle: 'needle', barkStyle: 'pine', leafHue: 135, leafSize: 0.34, leafDensity: 0.7, leafAngle: 25, leafMaxRadius: 0.03, leafTintVar: 0.12 }),
+  'Coast redwood': R({ seed: 41, treeType: 'evergreen', levels: 2, lengths: [16, 3.0, 0.7], children: [60, 6], angles: [0, 95, 45], starts: [0, 0.35, 0.15], gnarls: [0.01, 0.05, 0.1], sections: [20, 6, 3], droop: 0.4, climb: 0.3, barkStyle: 'redwood', leafStyle: 'needle', leafHue: 128, leafSize: 0.4, leafDensity: 0.6, leafAngle: 25, leafMaxRadius: 0.035, pipeExp: 2.0, twigRadius: 0.014 }),
+  'Eucalyptus': R({ seed: 43, lengths: [7, 3.5, 1.4, 0.5], children: [7, 4, 4], angles: [0, 35, 45, 40], starts: [0, 0.5, 0.3, 0.2], gnarls: [0.05, 0.1, 0.12, 0.15], sections: [12, 7, 5, 3], force: 0.008, barkStyle: 'eucalyptus', leafStyle: 'willow', leafHue: 150, leafTintVar: 0.2, leafSize: 0.3, leafDensity: 0.45, leafMaxRadius: 0.025 }),
+  'London plane': R({ seed: 47, lengths: [5, 3.6, 1.6, 0.5], children: [7, 5, 4], angles: [0, 50, 48, 40], starts: [0, 0.4, 0.3, 0.2], gnarls: [0.04, 0.09, 0.12, 0.15], sections: [10, 8, 5, 3], force: 0.01, barkStyle: 'plane', leafStyle: 'maple', leafHue: 95, leafSize: 0.38, leafDensity: 0.5, leafMaxRadius: 0.03 }),
+  'European beech': R({ seed: 53, lengths: [5.5, 3.2, 1.4, 0.5], children: [9, 5, 4], angles: [0, 50, 45, 45], starts: [0, 0.35, 0.25, 0.2], gnarls: [0.02, 0.06, 0.1, 0.12], sections: [10, 8, 5, 3], force: 0.004, droop: 0.25, barkStyle: 'beech', leafStyle: 'broadleaf', leafHue: 100, leafSize: 0.28, leafDensity: 0.6, leafMaxRadius: 0.026 }),
+  'Cork oak': R({ seed: 59, lengths: [3, 3.2, 1.5, 0.45], children: [6, 5, 4], angles: [0, 60, 55, 45], starts: [0, 0.6, 0.3, 0.2], gnarls: [0.08, 0.14, 0.16, 0.16], sections: [8, 8, 5, 3], force: 0.006, barkStyle: 'cork', leafStyle: 'small', leafHue: 112, leafSize: 0.24, leafDensity: 0.6, leafMaxRadius: 0.024, pipeExp: 2.1 }),
+  'Shagbark hickory': R({ seed: 61, lengths: [6.5, 3.0, 1.3, 0.45], children: [8, 5, 4], angles: [0, 45, 45, 40], starts: [0, 0.45, 0.3, 0.2], gnarls: [0.03, 0.08, 0.12, 0.14], sections: [12, 7, 5, 3], force: 0.01, barkStyle: 'shagbark', leafStyle: 'broadleaf', leafHue: 90, leafSize: 0.32, leafDensity: 0.5, leafMaxRadius: 0.028 }),
+  'Wind-swept cypress': R({ seed: 17, lengths: [4, 2.4, 1.0, 0.35], children: [9, 5, 3], angles: [0, 45, 45, 40], starts: [0, 0.3, 0.2, 0.2], gnarls: [0.06, 0.12, 0.15, 0.15], sections: [10, 7, 5, 3], forceDir: [1, 0.15, 0.2], force: 0.03, lean: 0.25, leafStyle: 'needle', barkStyle: 'pine', leafHue: 135, leafSize: 0.3, leafDensity: 0.7, leafAngle: 25 }),
+  'Weeping cherry (recursive)': R({ seed: 23, barkStyle: 'cherry', lengths: [2.6, 2.6, 1.6, 0.6], children: [7, 6, 5], angles: [0, 50, 40, 30], starts: [0, 0.5, 0.2, 0.2], gnarls: [0.04, 0.08, 0.1, 0.1], sections: [8, 8, 7, 4], force: -0.035, leafStyle: 'flowering', flowerRatio: 0.55, flowerHue: 335, leafHue: 110, leafSize: 0.26, barkHue: 28 }),
+  'Espalier pear (trellis)': R({ seed: 4, lengths: [2.4, 1.6, 0.6, 0.25], children: [9, 4, 3], angles: [0, 72, 60, 50], starts: [0, 0.2, 0.2, 0.2], gnarls: [0.02, 0.04, 0.1, 0.12], sections: [10, 9, 5, 3], force: 0, trellis: TR({}), leafSize: 0.22, leafDensity: 0.6, leafMaxRadius: 0.02, twigRadius: 0.008 }),
+  // ---- bushes on the recursive model ----
+  'EZ bush (recursive)': R({ ...BUSH_DEFAULTS, mode: 'rec', canopy: 'cards', leafFill: 0.4, seed: 8, stems: 5, stemSpread: 0.1, stemLean: 0.7, lengths: [0.9, 0.7, 0.35, 0.12], children: [4, 3, 2], angles: [0, 35, 55, 50], starts: [0, 0.3, 0.25, 0.2], gnarls: [0.06, 0.1, 0.14, 0.15], sections: [6, 5, 4, 3], force: 0.006, leafSize: 0.18, leafDensity: 0.7, leafMaxRadius: 0.016, leavesPerNode: 2, sprig: { n: 7, shape: 'ovate', len: 0.3 } }),
+  'Climbing rose (trellis)': R({ ...BUSH_DEFAULTS, mode: 'rec', canopy: 'cards', seed: 14, stems: 3, stemSpread: 0.08, stemLean: 0.25, lengths: [1.6, 0.8, 0.35, 0.12], children: [6, 4, 3], angles: [0, 55, 50, 45], starts: [0, 0.2, 0.2, 0.2], gnarls: [0.05, 0.08, 0.12, 0.12], sections: [9, 6, 4, 3], force: 0, trellis: TR({ width: 1.6, height: 2.0, spacing: 0.4, z: -0.1, strength: 0.09, maxDist: 1.0, radius: 0.012 }), leafStyle: 'flowering', flowerRatio: 0.4, flowerHue: 350, leafSize: 0.15, leafDensity: 0.65, leafMaxRadius: 0.012 }),
+  // ---- Arbor shrubs: multi-stem clumps with sprig cards (one card = a twig of 6–16 leaves) ----
+  'Hazel': B({ canopy: 'cards', leafFill: 0.35, seed: 61, attractors: 900, crownShape: 'ellipsoid', crownRadius: 0.9, crownHeight: 1.6, stems: 6, stemLean: 0.9, leafSize: 0.4, leafDensity: 0.35, leavesPerNode: 1, leafHue: 95, sprig: { n: 7, shape: 'ovate', len: 0.32, spread: 55 } }),
+  'Salal': B({ canopy: 'cards', seed: 62, attractors: 800, crownShape: 'dome', crownRadius: 0.8, crownHeight: 1.0, stems: 5, leafSize: 0.28, leafDensity: 0.4, leavesPerNode: 1, leafHue: 118, sprig: { n: 8, shape: 'ovate', len: 0.3, spread: 55 } }),
+  'Rosemary': B({ canopy: 'cards', seed: 63, attractors: 900, crownShape: 'ellipsoid', crownRadius: 0.55, crownHeight: 0.85, stems: 8, stemLean: 0.5, tropism: 0.05, leafSize: 0.22, leafDensity: 0.45, leavesPerNode: 1, leafHue: 120, leafTintVar: 0.1, sprig: { n: 16, shape: 'lance', len: 0.16, spread: 45, opposite: true, flowers: { n: 6, size: 0.08, hue: 230 } } }),
+  'Thorn scrub': B({ canopy: 'cards', seed: 64, attractors: 700, crownShape: 'umbrella', crownRadius: 1.0, crownHeight: 1.2, stems: 4, stemLean: 1.0, gnarl: 0.25, jitter: 0.5, leafSize: 0.34, leafDensity: 0.35, leavesPerNode: 1, leafHue: 78, barkStyle: 'oak', sprig: { n: 6, shape: 'bipinnate', len: 0.3, spread: 55 } }),
+  'Creosote bush': B({ canopy: 'cards', seed: 65, attractors: 800, crownShape: 'dome', crownRadius: 0.9, crownHeight: 1.2, stems: 7, stemLean: 1.1, leafSize: 0.24, leafDensity: 0.45, leavesPerNode: 1, leafHue: 82, leafTintVar: 0.2, sprig: { n: 14, shape: 'elliptic', len: 0.12, spread: 50, flowers: { n: 4, size: 0.08, hue: 52 } } }),
+});
+export const BUSH_PRESETS = ['Rounded shrub', 'Boxwood hedge', 'Flowering bush', 'Fern clump', 'Juniper', 'Hydrangea', 'Holly', 'Blueberry', 'Rose bush', 'Sage scrub', 'Azalea', 'Hazel', 'Salal', 'Rosemary', 'Thorn scrub', 'Creosote bush', 'EZ bush (recursive)', 'Climbing rose (trellis)'];
+
+// grow the branch graph of a tree preset (mode 'sc' | 'ls' | 'rec'; palms and succulents have their own builders)
+export function growTree(p) {
+  return p.mode === 'ls' ? growLSystem(p) : p.mode === 'rec' ? growRecursive(p) : growSpaceColonization(p);
+}
+export const generateTree = (p, lod = 0) => meshTree(growTree(p), p, lod);
