@@ -35,6 +35,14 @@
   #toolbar button, #lodBtns button { background: rgba(23,26,31,.86); border: 1px solid var(--line); color: var(--dim); font: 500 11px var(--mono); padding: 5px 9px; border-radius: 6px; cursor: pointer; backdrop-filter: blur(6px); }
   #toolbar button.on, #lodBtns button.on { color: var(--bg); background: var(--accent2); border-color: var(--accent2); }
   #lodBtns { display: flex; gap: 4px; }
+  #browser { position: fixed; inset: 5vh 5vw; z-index: 60; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; display: flex; flex-direction: column; overflow: hidden; }
+  #browser .bhead { display: flex; gap: 12px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  #browser .bhead b { flex: 1; } #browser .bhead .btn { margin: 0; }
+  #browser .bgrid { overflow: auto; padding: 12px; display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+  #browser .bcard { background: #1b1f26; border: 1px solid var(--line); border-radius: 8px; padding: 0; cursor: pointer; color: var(--dim); font: 500 11px var(--mono); text-align: left; overflow: hidden; }
+  #browser .bcard:hover { border-color: var(--accent2); color: var(--fg, #fff); }
+  #browser .bcard img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; background: #14171c; }
+  #browser .bcard span { display: block; padding: 6px 8px; }
   #stats { position: absolute; left: 10px; bottom: 10px; font: 11px var(--mono); color: var(--dim); background: rgba(15,17,20,.75); padding: 4px 8px; border-radius: 5px; pointer-events: none; }
   #busy { position: absolute; right: 10px; top: 10px; font: 600 11px var(--mono); color: var(--bg); background: var(--accent); padding: 5px 10px; border-radius: 6px; }
   #toast { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); background: var(--panel2); border: 1px solid var(--line); padding: 8px 14px; border-radius: 8px; max-width: 90vw; z-index: 10; }
@@ -114,6 +122,8 @@
       <button id="btnUV">UV checker</button>
       <button id="btnFrame">Frame</button>
       <button id="btnLods">LODs</button>
+      <button id="btnBrowse" title="All presets of this tab as thumbnails">▦ Presets</button>
+      <button id="btnAutoLod" title="Switch LODs by distance with a dithered cross-fade (zoom out to see it)">Auto LOD</button>
       <div id="lodBtns"></div>
     </div>
     <div id="busy" hidden>Working…</div>

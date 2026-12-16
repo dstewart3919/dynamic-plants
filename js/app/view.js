@@ -2,8 +2,8 @@
 import * as THREE from 'three';
 import { $, el } from './dom.js';
 import { state } from './state.js';
-import { assetRoot, camera, controls, sun } from './viewport.js';
-import { texFrom } from './shading.js';
+import { assetRoot, camera, controls, sun, frameHooks } from './viewport.js';
+import { texFrom, windU } from './shading.js';
 import { toGeometry, triCount, vertCount, trisOf } from './geometry.js';
 import { spriteOpt, bakeSprite, spriteKey } from './bake.js';
 import { checkerCanvas } from '../textures.js';
@@ -14,12 +14,17 @@ const checkerMat = new THREE.MeshStandardMaterial({ map: checkerTex, roughness: 
 // make `a` the current asset and show its LOD0
 export function setAsset(a) { state.asset = a; state.viewLod = 0; showAsset(); }
 export function showAsset({ frame = false } = {}) {
-  for (const c of [...assetRoot.children]) { assetRoot.remove(c); c.geometry?.dispose(); }
+  for (const c of [...assetRoot.children]) { assetRoot.remove(c); c.traverse((o) => o.geometry?.dispose()); }
   const a = state.asset; if (!a) return;
   state.viewLod = Math.min(state.viewLod, a.lods.length - 1);
   if (spriteOpt.view && (!a.sprite || a.sprite.key !== spriteKey(a))) a.sprite = bakeSprite(a);
-  const parts = spriteOpt.view ? a.sprite.parts : a.lods[state.viewLod];
+  const auto = state.autoLod && a.lodsBuilt && !spriteOpt.view;
+  const groups = auto ? a.lods.map((_, i) => i) : [state.viewLod];
   const m4 = new THREE.Matrix4(), col = new THREE.Color();
+  lodView.groups = [];
+  for (const li of groups) {
+  const grp = new THREE.Group(); grp.name = `LOD${li}`; grp.userData.keep = KEEP_ALL.clone(); grp.visible = !auto || li === state.viewLod; assetRoot.add(grp); lodView.groups.push(grp);
+  const parts = spriteOpt.view ? a.sprite.parts : a.lods[li];
   for (const part of parts) {
     const mat = state.checker ? checkerMat : part.materials;
     let mesh;
@@ -31,18 +36,54 @@ export function showAsset({ frame = false } = {}) {
       mesh.frustumCulled = false;
     } else mesh = new THREE.Mesh(toGeometry(part.geom), mat);
     if (!state.checker && !Array.isArray(mat) && mat.userData?.depthMat) mesh.customDepthMaterial = mat.userData.depthMat;
-    mesh.castShadow = true; mesh.receiveShadow = true; mesh.name = part.name;
-    assetRoot.add(mesh);
+    mesh.castShadow = !part.noShadow; mesh.receiveShadow = true; mesh.name = part.name;
+    mesh.onBeforeRender = keepFor(grp);
+    grp.add(mesh);
+  }
+  }
+  if (a.grove && !spriteOpt.view) { // v18 grove preview: the other trees, one instanced mesh per part of each seed
+    const q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), S = new THREE.Vector3();
+    a.grove.variants.forEach((parts, vi) => {
+      const its = a.grove.items.filter((it) => it.v === vi); if (!its.length) return;
+      for (const part of parts) {
+        if (part.instances) continue;
+        const mesh = new THREE.InstancedMesh(toGeometry(part.geom), part.materials, its.length);
+        its.forEach((it, k) => mesh.setMatrixAt(k, m4.compose(new THREE.Vector3(it.x, 0, it.z), q.setFromAxisAngle(up, it.yaw), S.setScalar(it.s))));
+        mesh.castShadow = true; mesh.receiveShadow = true; mesh.name = 'grove_' + part.name; mesh.customDepthMaterial = [].concat(part.materials)[0]?.userData?.depthMat;
+        mesh.onBeforeRender = keepFor({ userData: { keep: KEEP_ALL } }); assetRoot.add(mesh);
+      }
+    });
   }
   if (a.ground && !spriteOpt.view) { // ground plane (grass): same at every LOD; lifted 3 mm above the shadow catcher
     const g = new THREE.Mesh(toGeometry(a.ground.geom), state.checker ? checkerMat : a.ground.materials);
-    g.position.y = 0.003; g.receiveShadow = true; g.renderOrder = 1; g.name = 'ground'; assetRoot.add(g);
+    g.position.y = 0.003; g.receiveShadow = true; g.renderOrder = 1; g.name = 'ground'; g.onBeforeRender = keepFor({ userData: { keep: KEEP_ALL } }); assetRoot.add(g);
   }
   applyWire();
   if (frame || state.autoFrameKind !== a.kind) { frameAsset(); state.autoFrameKind = a.kind; }
   updateStats();
   refreshLodButtons();
 }
+// ---- auto LOD by distance with a dithered cross-fade (v17) ----
+// The shown LOD follows the asset's height on screen (LOD0 > 55 %, LOD1 > 28 %, LOD2 > 12 %, then the last LOD); a
+// switch fades over 0.35 s by screen-door dithering (both LODs drawn, complementary dither ranges), as an engine's
+// LOD group with cross-fade would. Thresholds are exported in manifest.json (lodScreenHeights).
+export const LOD_SCREEN = [0.55, 0.28, 0.12];
+const KEEP_ALL = new THREE.Vector2(0, 2), lodView = { groups: [], from: -1, t: 1 };
+const keepFor = (grp) => (r, s, c, g, mat) => { windU.uLodKeep.value.copy(grp.userData.keep); for (const m of [].concat(mat)) if (m) m.uniformsNeedUpdate = true; };
+frameHooks.push((dt) => {
+  const a = state.asset; if (!state.autoLod || !a?.lodsBuilt || lodView.groups.length < 2) return;
+  const b = a.bounds ? new THREE.Box3(new THREE.Vector3(...a.bounds.min), new THREE.Vector3(...a.bounds.max)) : new THREE.Box3().setFromObject(assetRoot);
+  const c = b.getCenter(new THREE.Vector3()), r = b.getSize(new THREE.Vector3()).length() / 2;
+  const h = (2 * r / Math.max(0.01, camera.position.distanceTo(c))) / (2 * Math.tan((camera.fov * Math.PI) / 360));
+  let want = LOD_SCREEN.findIndex((s) => h > s); if (want < 0) want = 3; want = Math.min(want, lodView.groups.length - 1);
+  if (want !== state.viewLod && lodView.t >= 1) { lodView.from = state.viewLod; state.viewLod = want; lodView.t = 0; updateStats(); refreshLodButtons(); }
+  if (lodView.t < 1) lodView.t = Math.min(1, lodView.t + dt / 0.35);
+  lodView.groups.forEach((g, i) => {
+    if (i === state.viewLod) { g.visible = true; g.userData.keep.set(0, lodView.t < 1 ? lodView.t : 2); }
+    else if (i === lodView.from && lodView.t < 1) { g.visible = true; g.userData.keep.set(lodView.t, 2); }
+    else g.visible = false;
+  });
+});
 export function applyWire() {
   const mats = new Set(); assetRoot.traverse((o) => { if (o.material) [].concat(o.material).forEach((m) => mats.add(m)); });
   for (const m of mats) { m.wireframe = state.wire; m.needsUpdate = true; }
@@ -50,6 +91,7 @@ export function applyWire() {
 export function frameAsset() {
   const ab = spriteOpt.view ? null : state.asset?.bounds;
   const b = ab ? new THREE.Box3(new THREE.Vector3(...ab.min), new THREE.Vector3(...ab.max)) : new THREE.Box3().setFromObject(assetRoot); if (b.isEmpty()) return;
+  if (state.asset?.grove && !spriteOpt.view) { const g = state.asset.grove, r0 = Math.max(Math.abs(b.min.x), Math.abs(b.max.x), Math.abs(b.min.z), Math.abs(b.max.z)); for (const it of g.items) { b.expandByPoint(new THREE.Vector3(it.x - r0 * it.s, 0, it.z - r0 * it.s)); b.expandByPoint(new THREE.Vector3(it.x + r0 * it.s, b.max.y * it.s, it.z + r0 * it.s)); } }
   const s = b.getSize(new THREE.Vector3()), c = b.getCenter(new THREE.Vector3());
   const r = Math.max(s.x, s.y, s.z) * 0.5 || 1;
   controls.target.copy(c);

@@ -46,6 +46,13 @@ export function setUnderwaterLook(on) {
   else if (!on && _bgSaved) { scene.background = _bgSaved.bg; scene.fog = _bgSaved.fog; _bgSaved = null; }
 }
 
+// v18: the ocean hides the studio ground, grid and fog (it brings its own sand, haze and water)
+let _fogHeld;
+export function setSceneExtras(show) {
+  ground.visible = grid.visible = show;
+  if (!show) { _fogHeld = scene.fog; scene.fog = null; } else if (_fogHeld !== undefined) { scene.fog = _fogHeld; _fogHeld = undefined; }
+}
+
 // ============ cursor push ============
 export const touch = { on: false, over: false };
 { const rc = new THREE.Raycaster(), ndc = new THREE.Vector2(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), hit = new THREE.Vector3();
@@ -59,8 +66,10 @@ export const touch = { on: false, over: false };
 // ============ loop ============
 const clock = new THREE.Clock();
 let elapsed = 0;
+export const frameHooks = []; // v17: per-frame callbacks (auto LOD)
 export function frame() {
   const dt = Math.min(0.1, clock.getDelta()); elapsed += dt;
+  for (const f of frameHooks) f(dt);
   windU.uTime.value = elapsed;
   controls.update(); camera.updateMatrixWorld();
   windU.uSunV.value.copy(sun.position).sub(sun.target.position).normalize().transformDirection(camera.matrixWorldInverse);

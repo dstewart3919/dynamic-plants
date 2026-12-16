@@ -3,6 +3,7 @@ import { $, builder } from './dom.js';
 import { state } from './state.js';
 import { windU, windState, applyWind } from './shading.js';
 import { touch, setUnderwaterLook } from './viewport.js';
+import { setOcean } from './ocean.js';
 import { showAsset, frameAsset } from './view.js';
 import { spriteOpt } from './bake.js';
 import { WIND_ENCODING } from '../core/tree.js';
@@ -14,7 +15,7 @@ export function renderPanel() {
   const tab = TABS[state.tab];
   const p = $('#panel'); p.innerHTML = '';
   { const B = builder(p); tab.panel(B); spriteSection(B); }
-  setUnderwaterLook(!!tab.underwater);
+  setUnderwaterLook(!!tab.underwater); setOcean(!!tab.underwater);
   for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('on', b.dataset.tab === state.tab);
 }
 
@@ -32,6 +33,16 @@ export function speciesHeader(B, P, presets, re, { buttons = [], keep = [] } = {
 // build the asset on first visit to a tab (or when another tab's asset is showing)
 export const regenIfStale = (kind, re) => { if (!state.asset || state.asset.kind !== kind) re(); };
 
+// v17: anime colouring for the vertex-coloured tabs (flowers, grass, underwater): COLOR_0 repainted into a cool
+// shadow band and a warm light band (core/anime.js), so the look exports to any engine
+export const ANIME_KEYS = { anime: false, animeShadowShift: 28, animeLightShift: 12, animeSat: 1.25 };
+export const animeOpts = (P) => ({ shadowShift: P.animeShadowShift ?? 28, lightShift: P.animeLightShift ?? 12, sat: P.animeSat ?? 1.25 });
+export function animeSection(B, P, re) {
+  for (const [k, v] of Object.entries(ANIME_KEYS)) P[k] ??= v;
+  const A = B.section('Anime look', !!P.anime);
+  A.check('Anime colours (painted light + shadow bands)', P, 'anime', () => { renderPanel(); re(); });
+  if (P.anime) { A.slider('Shadow hue shift°', P, 'animeShadowShift', 0, 90, 1, re); A.slider('Light hue shift°', P, 'animeLightShift', -30, 60, 1, re); A.slider('Saturation', P, 'animeSat', 0.5, 2, 0.01, re); A.note('Repaints the baked colours (COLOR_0) from a fixed key light into two crisp bands — cool, deeper shadow and warm light — with pale highlights on top, so any engine shader shows it.'); }
+}
 export function windSection(B) {
   const W = B.section('Wind', false), w = windState;
   W.check('Animate preview', windState, 'animate', applyWind);
