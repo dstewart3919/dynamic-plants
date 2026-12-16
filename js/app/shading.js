@@ -18,6 +18,12 @@ export const windU = {
   uTrans: { value: 0.5 }, uDew: { value: 0 }, uSheen: { value: 0 }, uSunV: { value: new THREE.Vector3(0, 1, 0) }, uSunC: { value: new THREE.Color(1, 1, 1) },
   // crown self-shade (SmartCore SmartTrees): the current tree's crown as an ellipsoid + how much light a metre of it stops
   uCrownC: { value: new THREE.Vector3(0, 0, 0) }, uCrownR: { value: new THREE.Vector3(0, 0, 0) }, uCrownK: { value: 0 },
+  uLodKeep: { value: new THREE.Vector2(0, 2) }, // v17 LOD cross-fade: keep fragments whose screen-door dither is in [x, y)
+  // v18 ocean (Underwater tab, from the user's sea-state-ocean): caustics + light absorption on every plant, and the
+  // under-water haze in place of fog. Textures are the FFT sim's slope (uOG*) and curvature (uHess*) maps.
+  uOcean: { value: 0 }, uUnder: { value: 0 }, uWaterY: { value: 3 }, uOL: { value: new THREE.Vector4(500, 68, 9.4, 128) }, uCausP: { value: new THREE.Vector4(0.01, 3, 6, 0.85) },
+  uSunRefr: { value: new THREE.Vector3(0, 1, 0) }, uSigmaT: { value: new THREE.Vector3(0.3, 0.056, 0.043) }, uUwCol: { value: new THREE.Vector3(0.05, 0.4, 0.65) }, uCausK: { value: 1 },
+  uOG1: { value: null }, uOG2: { value: null }, uHess1: { value: null }, uHess2: { value: null },
   uLeafCover: { value: 1 }, // far-leaf dithered coverage (0 while baking impostors/sprites: atlases stay clean)
 };
 export const WIND_UNIFORMS = 'uniform float uTime;\nuniform float uWind;\nuniform float uAmp;\nuniform vec3 uDir;\nuniform float uGust;\nuniform float uGustScale;\nuniform float uGustSpeed;\nuniform float uFlutter;\nuniform float uFlutterSpeed;\nuniform float uBend;\nuniform vec3 uTouch;\nuniform float uTouchStr;\nuniform float uTouchR;\nuniform vec3 uCrownC;\nuniform vec3 uCrownR;\n';
@@ -121,15 +127,50 @@ export function windify(mat, amp = 1, depth = false, foliage = false) {
         sh.vertexShader = 'varying float vFolH;\nvarying vec3 vFolW;\nvarying float vFolOwn;\n' + sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n  vFolH = sqrt(max(wind.a, 0.0)); vFolOwn = fract(wind.b * 7.31);\n#ifdef USE_INSTANCING\n  vFolW = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;\n#else\n  vFolW = (modelMatrix * vec4(transformed, 1.0)).xyz;\n#endif');
         sh.fragmentShader = 'varying float vFolH;\nvarying vec3 vFolW;\nvarying float vFolOwn;\nuniform float uTrans;\nuniform float uDew;\nuniform float uSheen;\nuniform vec3 uSunV;\nuniform vec3 uSunC;\nuniform vec3 uCrownC;\nuniform vec3 uCrownR;\nuniform float uCrownK;\nuniform float uLeafCover;\n' + sh.fragmentShader.replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n' + FOL_FRAG).replace('#include <alphatest_fragment>', LEAF_COVERAGE);
       }
-      sh.fragmentShader = 'uniform float uSnow;\n' + sh.fragmentShader.replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n  { vec3 wn = inverseTransformDirection(normal, viewMatrix); float sn = smoothstep(0.2, 0.75, wn.y) * uSnow; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.95, 0.98), sn); }');
+      oceanPatch(sh);
+      sh.fragmentShader = 'uniform float uSnow;\nuniform vec2 uLodKeep;\n' + sh.fragmentShader.replace('void main() {', 'void main() {\n  { float lodD = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))); if (lodD < uLodKeep.x || lodD >= uLodKeep.y) discard; }').replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n  { vec3 wn = inverseTransformDirection(normal, viewMatrix); float sn = smoothstep(0.2, 0.75, wn.y) * uSnow; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.95, 0.98), sn); }');
     }
   };
-  mat.customProgramCacheKey = () => 'foundry-wind4' + (depth ? '-depth' : '') + (mat.userData.foliage ? '-fol' : '');
+  mat.customProgramCacheKey = () => 'foundry-wind5' + (depth ? '-depth' : '') + (mat.userData.foliage ? '-fol' : '');
   if (!depth) { // shadows sway too
     const d = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: mat.map || null, alphaTest: mat.alphaTest || 0, side: mat.side });
     d.userData.windAmp = mat.userData.windAmp; windify(d, amp, true); mat.userData.depthMat = d;
   }
   return mat;
+}
+// ---- ocean light under water (v18), ported from sea-state-ocean (FS_OPAQUE caustics(), G_UW uwScatter()) ----
+export const OCEAN_FRAG = `
+uniform float uOcean, uUnder, uWaterY, uCausK; uniform vec4 uOL, uCausP; uniform vec3 uSunRefr, uSigmaT, uUwCol;
+uniform sampler2D uOG1, uOG2, uHess1, uHess2;
+float oHg(float mu, float g){ float gg = g * g; return (1.0 - gg) / (12.566371 * pow(max(1.0 + gg - 2.0 * g * mu, 1e-4), 1.5)); }
+vec3 uwScatter(vec3 dir, float depth){ float up = smoothstep(-0.8, 1.0, dir.y); vec3 c = uUwCol * (0.07 + 0.93 * up * up * sqrt(up)); c += uUwCol * oHg(dot(dir, uSunRefr), 0.72) * 3.0; return c * exp(-uSigmaT * max(depth, 0.0) * 0.6); }
+// sunlight focused by the waves onto a point \`depth\` below the surface (per colour): the determinant of
+// 1 + s * curvature, with s growing with depth; only waves long enough to still be focusing count (mip levels)
+vec3 oCaustics(vec2 sp, float depth){
+  float s = 0.25 * depth / max(uSunRefr.y, 0.2), lk = log2(uCausP.w / (s * uCausP.x));
+  float l1 = max(uCausP.y - lk, 0.0), l2 = max(uCausP.z - lk, 0.0); bool fine = l2 < 5.5;
+  vec2 g = textureLod(uOG1, sp / uOL.y, l1).xy; if (fine) g += textureLod(uOG2, sp / uOL.z, l2).xy;
+  vec2 x = sp - s * g;
+  vec3 H = textureLod(uHess1, x / uOL.y, l1).xyz; if (fine) H += textureLod(uHess2, x / uOL.z, l2).xyz;
+  vec3 sc = s * vec3(0.9, 1.0, 1.12), det = (1.0 + sc * H.x) * (1.0 + sc * H.y) - sc * sc * H.z * H.z;
+  return mix(vec3(1.0), (1.0 / max(abs(det), vec3(0.1))) * 0.8, exp(-depth * 0.018));
+}
+`;
+// patches a windified material's shader: world position varying, light under water, haze instead of fog
+function oceanPatch(sh) {
+  sh.vertexShader = 'varying vec3 vUwPos;\n' + sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n  { vec4 uwp = vec4(transformed, 1.0);\n#ifdef USE_INSTANCING\n  uwp = instanceMatrix * uwp;\n#endif\n  vUwPos = (modelMatrix * uwp).xyz; }');
+  sh.fragmentShader = 'varying vec3 vUwPos;\n' + OCEAN_FRAG + sh.fragmentShader
+    .replace('#include <aomap_fragment>', `if (uOcean > 0.5) { float dep = uWaterY - vUwPos.y; if (dep > 0.0) {
+      float sy = max(uSunRefr.y, 0.2); vec3 att = exp(-uSigmaT * dep / sy); vec2 sp = vUwPos.xz + uSunRefr.xz * (dep / sy);
+      vec3 c = mix(vec3(1.0), mix(vec3(1.0), oCaustics(sp, dep), uCausK), smoothstep(0.0, 0.8, dep));
+      reflectedLight.directDiffuse *= att * c; reflectedLight.directSpecular *= att * c;
+      // ambient = the water's own scattered light from above (as the demo's opaque shader), not the studio sky
+      vec3 wnU = inverseTransformDirection(normal, viewMatrix);
+      reflectedLight.indirectDiffuse = diffuseColor.rgb * uUwCol * 0.55 * (0.5 + 0.5 * wnU.y) * exp(-uSigmaT * dep * 0.5);
+      reflectedLight.indirectSpecular *= 0.15 * exp(-uSigmaT * dep * 0.5); reflectedLight.directDiffuse *= 1.8; } }
+#include <aomap_fragment>`)
+    .replace('#include <fog_fragment>', `#include <fog_fragment>
+  if (uOcean > 0.5 && uUnder > 0.5) { vec3 rd = vUwPos - cameraPosition; float dd = length(rd); vec3 T = exp(-uSigmaT * dd); gl_FragColor.rgb = gl_FragColor.rgb * T + uwScatter(rd / max(dd, 1e-4), max(uWaterY - cameraPosition.y, 0.0)) * (1.0 - T); }`);
 }
 export const setWindHeight = (mat, H) => { if (mat?.userData?.windAmp) mat.userData.windAmp.value = Math.max(0.05, H); };
 

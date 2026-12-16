@@ -23,7 +23,7 @@ export function bakeImpostor(parts, { views = 4, px = 512 } = {}) {
   const g2 = atlas.getContext('2d'), img = g2.createImageData(PX * VIEWS, PX);
   const buf = new Uint8Array(PX * PX * 4);
   const prevWind = windU.uWind.value, prevClear = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha(), prevTM = renderer.toneMapping;
-  windU.uWind.value = 0; renderer.setClearColor(0x000000, 0);
+  windU.uWind.value = 0; const prevOcean = windU.uOcean.value; windU.uOcean.value = 0; // no caustics / haze in baked images windU.uLodKeep.value.set(0, 2); for (const m of meshes || []) for (const q of [].concat(m.material)) if (q) q.uniformsNeedUpdate = true; renderer.setClearColor(0x000000, 0);
   try {
     for (let k = 0; k < VIEWS; k++) {
       const th = (k * Math.PI) / VIEWS, n = new THREE.Vector3(Math.sin(th), 0, Math.cos(th));
@@ -33,7 +33,7 @@ export function bakeImpostor(parts, { views = 4, px = 512 } = {}) {
       for (let y = 0; y < PX; y++) for (let x = 0; x < PX; x++) { const si = (y * PX + x) * 4, di = ((PX - 1 - y) * PX * VIEWS + k * PX + x) * 4; for (let q = 0; q < 4; q++) img.data[di + q] = buf[si + q]; }
     }
   } finally {
-    renderer.setRenderTarget(null); renderer.setClearColor(prevClear, prevAlpha); renderer.toneMapping = prevTM; windU.uWind.value = prevWind;
+    renderer.setRenderTarget(null); renderer.setClearColor(prevClear, prevAlpha); renderer.toneMapping = prevTM; windU.uWind.value = prevWind; windU.uOcean.value = prevOcean;
     rt.dispose(); meshes.forEach((m) => m.geometry.dispose());
   }
   // dilate colour into transparent texels so mip-mapping doesn't halo black
@@ -71,6 +71,86 @@ export function bakeImpostor(parts, { views = 4, px = 512 } = {}) {
   return [{ name: 'impostor', geom: { position: new Float32Array(pos), normal: new Float32Array(nrm), uv: new Float32Array(uv), wind: new Float32Array(wind), color: new Float32Array(col), index: new Uint32Array(idx) }, materials: mat, role: 'impostor', uvMode: 'none' }];
 }
 
+// ---- octahedral impostor (v17): the tree photographed from grid × grid directions over the upper hemisphere
+// (hemi-octahedral layout), shown on one camera-facing quad that blends the 4 nearest views — no flat-card look
+// from any angle. Preview = ShaderMaterial; export = the atlas + JSON + GLSL (and a plain textured quad in the GLB).
+const hemiDecode = (u, v) => { const ox = u * 2 - 1, oy = v * 2 - 1, x = (ox + oy) / 2, z = (oy - ox) / 2, y = 1 - Math.abs(x) - Math.abs(z); return new THREE.Vector3(x, Math.max(0, y), z).normalize(); };
+export const OCTA_GLSL = `// DynamicPlants octahedral impostor (hemisphere, y up). Atlas = grid × grid views; view (i, j) looks from
+// hemiDecode((i + 0.5) / grid, (j + 0.5) / grid) toward the centre, camera up = +Y (or -Z when looking straight down).
+// Draw one quad per tree: corners = centre + (right * (uv.x - 0.5) + up * (uv.y - 0.5)) * size, facing the camera.
+vec2 hemiEncode(vec3 d) { d.y = max(d.y, 0.0); d /= (abs(d.x) + abs(d.y) + abs(d.z)); return vec2(d.x - d.z, d.x + d.z) * 0.5 + 0.5; }
+vec4 octaSample(sampler2D atlas, float grid, vec3 dirToCamObj, vec2 quadUv) {
+  vec2 g = hemiEncode(normalize(dirToCamObj)) * grid - 0.5, i0 = clamp(floor(g), 0.0, grid - 1.0), f = clamp(g - i0, 0.0, 1.0), i1 = min(i0 + 1.0, grid - 1.0);
+  vec4 a = texture(atlas, (vec2(i0.x, i0.y) + quadUv) / grid), b = texture(atlas, (vec2(i1.x, i0.y) + quadUv) / grid);
+  vec4 c = texture(atlas, (vec2(i0.x, i1.y) + quadUv) / grid), d = texture(atlas, (vec2(i1.x, i1.y) + quadUv) / grid);
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}`;
+export function bakeOctaImpostor(parts, { grid = 8, px = 256 } = {}) {
+  const tmp = new THREE.Scene();
+  tmp.add(new THREE.HemisphereLight(0xe6eeff, 0x4a4030, 1.25));
+  const dl = new THREE.DirectionalLight(0xfff2dd, 1.1); dl.position.set(2, 5, 3); tmp.add(dl);
+  tmp.environment = scene.environment;
+  const meshes = parts.map((p) => new THREE.Mesh(toGeometry(p.geom), p.materials)); meshes.forEach((m) => tmp.add(m));
+  const box = new THREE.Box3(); meshes.forEach((m) => box.expandByObject(m));
+  const c = box.getCenter(new THREE.Vector3()), R = box.getSize(new THREE.Vector3()).length() / 2 * 1.02;
+  const N = grid, W = N * px, rt = new THREE.WebGLRenderTarget(px, px); rt.texture.colorSpace = THREE.SRGBColorSpace;
+  const cam = new THREE.OrthographicCamera(-R, R, R, -R, 0.01, R * 8);
+  const atlas = document.createElement('canvas'); atlas.width = atlas.height = W;
+  const g2 = atlas.getContext('2d'), img = g2.createImageData(W, W), buf = new Uint8Array(px * px * 4);
+  const prevWind = windU.uWind.value, prevClear = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha();
+  windU.uWind.value = 0; const prevOcean = windU.uOcean.value; windU.uOcean.value = 0; // no caustics / haze in baked images windU.uLodKeep.value.set(0, 2); for (const m of meshes || []) for (const q of [].concat(m.material)) if (q) q.uniformsNeedUpdate = true; renderer.setClearColor(0x000000, 0);
+  try {
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const d = hemiDecode((i + 0.5) / N, (j + 0.5) / N);
+      cam.position.copy(c).addScaledVector(d, R * 3); cam.up.set(...(Math.abs(d.y) > 0.999 ? [0, 0, -1] : [0, 1, 0])); cam.lookAt(c); cam.updateProjectionMatrix();
+      renderer.setRenderTarget(rt); renderer.clear(); windU.uLeafCover.value = 0; renderer.render(tmp, cam); windU.uLeafCover.value = 1;
+      renderer.readRenderTargetPixels(rt, 0, 0, px, px, buf);
+      for (let y = 0; y < px; y++) for (let x = 0; x < px; x++) { const si = (y * px + x) * 4, di = (((N - 1 - j) * px + (px - 1 - y)) * W + i * px + x) * 4; for (let q = 0; q < 4; q++) img.data[di + q] = buf[si + q]; }
+    }
+  } finally {
+    renderer.setRenderTarget(null); renderer.setClearColor(prevClear, prevAlpha); windU.uWind.value = prevWind; windU.uOcean.value = prevOcean;
+    rt.dispose(); meshes.forEach((m) => m.geometry.dispose());
+  }
+  dilate(img.data, W, W, 4);
+  g2.putImageData(img, 0, 0);
+  const tex = texFrom(atlas);
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uAtlas: { value: tex }, uGrid: { value: N }, uCenter: { value: c.clone() }, uSize: { value: 2 * R }, uLodKeep: windU.uLodKeep },
+    vertexShader: `uniform vec3 uCenter; uniform float uSize; varying vec2 vUv; varying vec3 vDir;
+      void main() { vec3 cW = (modelMatrix * vec4(uCenter, 1.0)).xyz; vec3 f = normalize(cameraPosition - cW);
+        vec3 up = abs(f.y) > 0.999 ? vec3(0.0, 0.0, -1.0) : vec3(0.0, 1.0, 0.0); vec3 r = normalize(cross(up, f)), u = cross(f, r);
+        vec2 q = uv - 0.5; vUv = uv; vDir = transpose(mat3(modelMatrix)) * f; gl_Position = projectionMatrix * viewMatrix * vec4(cW + (r * q.x + u * q.y) * uSize, 1.0); }`,
+    fragmentShader: `uniform sampler2D uAtlas; uniform float uGrid; uniform vec2 uLodKeep; varying vec2 vUv; varying vec3 vDir;
+      ${OCTA_GLSL}
+      void main() { float dz = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))); if (dz < uLodKeep.x || dz >= uLodKeep.y) discard;
+        vec4 col = octaSample(uAtlas, uGrid, vDir, vUv); if (col.a < 0.5) discard; gl_FragColor = vec4(col.rgb, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  });
+  mat.name = 'impostor_octa';
+  const basic = new THREE.MeshBasicMaterial({ map: tex, alphaTest: 0.5, side: THREE.DoubleSide }); basic.name = 'impostor_octa';
+  mat.userData.exportAs = basic; mat.userData.octa = { atlas, grid: N, px, center: c.toArray().map((x) => +x.toFixed(4)), size: +(2 * R).toFixed(4) };
+  // the quad's vertices sit where a front-facing card would (sane bounds); the shader re-places them every frame
+  const P = [], UV = [];
+  for (const [u, v] of [[0, 0], [1, 0], [0, 1], [1, 1]]) { P.push(c.x + (u - 0.5) * 2 * R, c.y + (v - 0.5) * 2 * R, c.z); UV.push(u, v); }
+  const geom = { position: new Float32Array(P), normal: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]), uv: new Float32Array(UV), wind: new Float32Array(16), color: new Float32Array(12).fill(1), index: new Uint32Array([0, 1, 2, 2, 1, 3]) };
+  return [{ name: 'impostor', geom, materials: mat, role: 'impostor', uvMode: 'none', noShadow: true }];
+}
+function dilate(D, W, H, passes) {
+  const filled = new Uint8Array(W * H); for (let i = 0; i < W * H; i++) filled[i] = D[i * 4 + 3] > 0 ? 1 : 0;
+  for (let pass = 0; pass < passes; pass++) {
+    const nf = filled.slice();
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = y * W + x; if (filled[i]) continue;
+      let r = 0, gg = 0, b = 0, n = 0;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= W || Y >= H) continue; const j = Y * W + X; if (filled[j]) { r += D[j * 4]; gg += D[j * 4 + 1]; b += D[j * 4 + 2]; n++; } }
+      if (n) { D[i * 4] = r / n; D[i * 4 + 1] = gg / n; D[i * 4 + 2] = b / n; nf[i] = 1; }
+    }
+    filled.set(nf);
+  }
+}
+
 // crossed tuft cards as the last LOD for any instanced asset, only when they save triangles
 export function tuftCardsLod(l2, l0) {
   if (4 * l2.length > trisOf(l2) * 0.8) return l2;
@@ -89,7 +169,7 @@ export function bakeSprite(a) {
   const dl = new THREE.DirectionalLight(0xfff2dd, 1.2); dl.position.set(1.5, 4, 4); tmp.add(dl);
   tmp.environment = scene.environment;
   const prevWind = windU.uWind.value, prevClear = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha();
-  windU.uWind.value = 0; renderer.setClearColor(0x000000, 0);
+  windU.uWind.value = 0; const prevOcean = windU.uOcean.value; windU.uOcean.value = 0; // no caustics / haze in baked images windU.uLodKeep.value.set(0, 2); for (const p of a.lods[0]) for (const q of [].concat(p.materials)) if (q) q.uniformsNeedUpdate = true; renderer.setClearColor(0x000000, 0);
   const shots = [];
   try {
     for (const g of groups) {
@@ -111,7 +191,7 @@ export function bakeSprite(a) {
       shots.push({ W, Hh, big, w, h, cx: c.x, y0: box.min.y, name: g[0].name, variant: g[0].variant });
       meshes.forEach((m) => { tmp.remove(m); m.geometry.dispose(); });
     }
-  } finally { renderer.setRenderTarget(null); renderer.setClearColor(prevClear, prevAlpha); windU.uWind.value = prevWind; }
+  } finally { renderer.setRenderTarget(null); renderer.setClearColor(prevClear, prevAlpha); windU.uWind.value = prevWind; windU.uOcean.value = prevOcean; }
   // pack side by side into one sheet
   const SW = shots.reduce((s, q) => s + q.W + 4, 0), SH = Math.max(...shots.map((q) => q.Hh));
   const sheet = document.createElement('canvas'); sheet.width = SW; sheet.height = SH;

@@ -4,6 +4,8 @@ import { $, busy } from './app/dom.js';
 import { state } from './app/state.js';
 import { scene, camera, controls, startLoop, frame } from './app/viewport.js';
 import { showAsset, applyWire, frameAsset, ensureLods } from './app/view.js';
+import { openBrowser } from './app/browser.js';
+import { oceanOpt } from './app/ocean.js';
 import { exportAsset, openExport } from './app/export.js';
 import { TABS, registerTab, renderPanel } from './app/panels.js';
 import { treesTab, bushesTab } from './app/tabs/foliage.js';
@@ -27,11 +29,13 @@ $('#btnWire').addEventListener('click', (e) => { state.wire = !state.wire; e.cur
 $('#btnUV').addEventListener('click', (e) => { state.checker = !state.checker; e.currentTarget.classList.toggle('on', state.checker); showAsset(); });
 $('#btnFrame').addEventListener('click', () => frameAsset());
 $('#btnExport').addEventListener('click', () => openExport());
+$('#btnBrowse').addEventListener('click', () => openBrowser());
+$('#btnAutoLod').addEventListener('click', (e) => { const btn = e.currentTarget; busy('Building LODs…', () => { state.autoLod = !state.autoLod; btn.classList.toggle('on', state.autoLod); const a = state.asset; if (a && state.autoLod) ensureLods(a); showAsset(); }); });
 $('#btnLods').addEventListener('click', () => busy('Building LODs…', () => { const a = state.asset; if (!a) return; ensureLods(a); state.viewLod = a.lods.length - 1; showAsset(); }));
 
 startLoop();
 const startTab = (location.hash || '').slice(1).replace('foliage', 'trees');  // #trees | #bushes | #flowers | #grass | #underwater
 if (TABS[startTab]) state.tab = startTab;
 renderPanel();
-window.__foundry = { state, scene, camera, controls, tabs: TABS, exportAsset, frame, selfTest };
+window.__foundry = { ocean: oceanOpt, state, scene, camera, controls, tabs: TABS, exportAsset, frame, selfTest };
 if (new URLSearchParams(location.search).has('selftest')) setTimeout(() => selfTest(), 500);

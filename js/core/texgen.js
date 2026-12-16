@@ -100,82 +100,98 @@ export function hueRotate(o, deg) {
 export const BARK_DEPTH = { smooth: 0.012, beech: 0.015, birch: 0.02, aspen: 0.02, plane: 0.025, cherry: 0.025, eucalyptus: 0.025, palm: 0.05, pine: 0.07, oak: 0.08, mossy: 0.08, redwood: 0.08, shagbark: 0.09, cork: 0.1 };
 export function barkTexel(style, seed = 1) {
   const s = seed * 7 + style.length * 131;
-  const lichen = (u, v, o, amt) => { const lc = amt * ss(0.55, 0.7, fbm(u, v, 6, 12, 4, s + 9)); mixv(o, 0.55, 0.62, 0.35, lc); o.h += 0.02 * lc; };
-  // vertical furrows (Parallax Texture Generator "Tree bark" oak): ridged value noise stretched along the trunk,
-  // two octaves, wobbled sideways so ridges wander and merge
-  const furrows = (u, v, k, along, depth) => {
-    const wu = u + 0.05 * (fbm(u, v, 2, 4, 3, s + 1) - 0.5), n = 0.7 * vn(wu * k, v * along, k, along, s + 2) + 0.3 * vn(wu * k * 2, v * along * 2, k * 2, along * 2, s + 3), rd = 1 - Math.abs(2 * n - 1);
-    return { rd, h: 0.25 + 0.6 * Math.pow(rd, 0.6) * depth + 0.25 * (1 - depth) };
+  // lichen (v16): crustose patches (pale grey-green with a brighter rim and speckles) plus small yellow-orange
+  // rosettes, only on raised bark (ridge tops / plates), never in the fissures
+  const LC = cells(9, 18, s + 41);
+  const lichen = (u, v, o, amt, top = 1) => {
+    if (amt <= 0) return;
+    const f = fbm(u, v, 6, 12, 4, s + 9), patch = ss(0.56, 0.64, f) * top, rim = ss(0.54, 0.57, f) * (1 - ss(0.6, 0.66, f));
+    const sp = nz(u, v, 160, 320, s + 10);
+    mixv(o, 0.6 + 0.08 * sp, 0.64 + 0.06 * sp, 0.52, patch * amt * (0.75 + 0.25 * sp)); mixv(o, 0.76, 0.78, 0.66, rim * amt * 0.6 * top);
+    vor(LC, u + 0.02 * (sp - 0.5), v); if (hash(VR.id, 7, s) < 0.1 * amt) { const d = ss(0.2 + 0.06 * sp, 0.06, VR.d1) * top; mixv(o, 0.78, 0.6, 0.22, d * 0.85); o.h += 0.01 * d; }
+    o.h += 0.012 * patch * amt; o.ro = mix(o.ro, 0.97, patch * amt);
+  };
+  // ---- furrowed barks (v16 rewrite): warped, stretched Voronoi plates with rounded shoulders, fissures whose
+  // width and depth vary plate by plate, fine cracks across the plates, fibrous striations along the trunk, warm
+  // inner-bark walls, weathered grey tops, grit and lichen. One model, tuned per species.
+  const furrowed = (P) => {
+    P = { rag: 0.03, ...P };
+    const C = cells(P.nx, P.ny, s + 3), C2 = cells(P.nx * 2, P.ny * 2, s + 5, 0.8);
+    return (u, v, o) => {
+      const wu = u + P.warp * (fbm(u, v, 3, 6, 3, s + 1) - 0.5), wv = v + P.warp * 0.6 * (fbm(u, v, 2, 4, 3, s + 2) - 0.5);
+      vor(C, wu, wv, 1, P.ax); const id = VR.id, e = (VR.d2 - VR.d1) * 0.5 + P.rag * (fbm(u, v, 16, 32, 2, s + 15) - 0.5), along = v * C.ny - VR.cy;
+      const wvar = 0.6 + 0.8 * fbm(u, v, 4, 8, 2, s + 4), w = P.w * wvar, cellDepth = 0.7 + 0.3 * hash(id, 3, s);
+      const fiss = 1 - ss(0, w, e), shoulder = Math.pow(ss(0, w * 3.2, e), 0.55);
+      vor(C2, wu + 0.013, wv, 1, P.ax * 1.3); const e2 = (VR.d2 - VR.d1) * 0.5, crack = (1 - ss(0, w * 0.45, e2)) * shoulder * P.crack;
+      const fib = vn(wu * P.fib, wv * 8, P.fib, 8, s + 6), fib2 = vn(wu * P.fib * 0.33, wv * 4, Math.round(P.fib * 0.33), 4, s + 7);
+      const tilt = (hash(id, 4, s) - 0.5) * along * P.tilt, grit = nz(u, v, 128, 256, s + 8);
+      let h = 0.12 + 0.66 * shoulder + 0.07 * tilt * shoulder + P.fibH * (0.65 * fib + 0.35 * fib2 - 0.5) * shoulder - 0.5 * fiss * cellDepth * P.depth - 0.12 * crack + 0.015 * (grit - 0.5);
+      if (P.terrace) h += P.terrace * Math.floor(3 * fbm(u, v, 6, 12, 2, s + 12) + hash(id, 9, s)) / 3 * shoulder; // pine: flaking layers
+      // colour: deep fissure → inner-bark wall → plate body → weathered top
+      const pv = hash(id, 1, s), t = 0.86 + 0.24 * fbm(u, v, 12, 24, 3, s + 11);
+      const B = P.body, T = P.top, W = P.wall;
+      rgb(o, B[0] * (0.88 + 0.24 * pv) * t, B[1] * (0.88 + 0.24 * pv) * t, B[2] * (0.88 + 0.24 * pv) * t);
+      mixv(o, T[0] * t, T[1] * t, T[2] * t, ss(0.45, 0.85, shoulder) * P.weather * (0.5 + 0.5 * fib2));
+      mixv(o, W[0], W[1], W[2], ss(0.15, 0.75, fiss));
+      mixv(o, 0.07, 0.05, 0.04, ss(0.55, 0.95, fiss) * cellDepth);
+      mixv(o, W[0] * 0.8, W[1] * 0.8, W[2] * 0.8, crack * 0.7);
+      shade(o, 0.82 + 0.3 * fib * shoulder + 0.08 * (grit - 0.5));
+      o.h = h; o.ro = mix(0.86, 0.98, fiss);
+      lichen(u, v, o, P.lichen, ss(0.5, 0.9, shoulder));
+      if (P.moss) { const m = ss(0.4, 0.6, fbm(u, v, 4, 8, 4, s + 13)) * (0.35 + 0.65 * fiss + 0.3 * (1 - shoulder)), lump = nz(u, v, 96, 192, s + 14); mixv(o, 0.17 * (0.7 + 0.5 * lump), 0.27 * (0.7 + 0.5 * lump), 0.08, m * P.moss); o.h += 0.07 * m * P.moss * (0.5 + 0.5 * lump); o.ro = mix(o.ro, 0.99, m); }
+    };
+  };
+  const smooth = (P) => (u, v, o) => { // smooth barks: mottled skin, soft horizontal wrinkles, lenticels, scars
+    const b = fbm(u, v, 3, 6, 5, s), m = fbm(u, v, 8, 16, 3, s + 1), t = 0.86 + 0.22 * b, c = P.col;
+    rgb(o, c[0] * t, c[1] * t, c[2] * t); mixv(o, P.mott[0], P.mott[1], P.mott[2], ss(0.5, 0.72, m) * P.mottA);
+    const wr = vn(u * 3 + 0.4 * fbm(u, v, 2, 4, 2, s + 2), v * P.wrinkle, 3, P.wrinkle, s + 3), crease = ss(0.62, 0.9, wr);
+    shade(o, 1 - 0.14 * crease);
+    let h = 0.55 + 0.05 * (b - 0.5) - 0.03 * crease + 0.012 * (nz(u, v, 128, 256, s + 4) - 0.5);
+    if (P.flute) { const fl = vn(u * P.flute, v * 3, P.flute, 3, s + 5); h += 0.03 * (fl - 0.5); shade(o, 0.95 + 0.1 * fl); }
+    const len = ss(P.lent, P.lent + 0.05, vn(u * P.lentU, v * P.lentV, P.lentU, P.lentV, s + 6)); mixv(o, P.lentC[0], P.lentC[1], P.lentC[2], len * 0.85); h += P.lentH * len;
+    o.h = h; o.ro = P.ro; lichen(u, v, o, P.lichen);
   };
   switch (style) {
-    case 'oak': case 'mossy': { const C = cells(6, 6, s + 3); return (u, v, o) => {
-      // long blocky ridges split by deep, wandering fissures: elongated Voronoi plates + the generator's ridged furrows
-      const { rd } = furrows(u, v, 8, 3, 1), wu = u + 0.03 * (fbm(u, v, 3, 6, 3, s + 6) - 0.5);
-      vor(C, wu, v, 1, 2.2); const e = (VR.d2 - VR.d1) * 0.5, blk = Math.pow(ss(0.05, 0.42, e + 0.12 * (rd - 0.5)), 0.7);
-      const h = 0.18 + 0.62 * blk + 0.12 * rd * blk + 0.04 * (vn(u * 48, v * 12, 48, 12, s + 7) - 0.5);
-      const t = 0.8 + 0.25 * fbm(u, v, 24, 48, 3, s + 4); rgb(o, 0.32 * t, 0.26 * t, 0.2 * t); mixv(o, 0.44 * t, 0.41 * t, 0.36 * t, ss(0.5, 0.9, blk) * 0.5 * (0.6 + 0.4 * hash(VR.id, 2, s))); // greyer plate tops
-      shade(o, 0.15 + 1 * h); o.h = h; o.ro = 0.92;
-      if (style === 'mossy') { const m = ss(0.42, 0.62, fbm(u, v, 4, 8, 4, s + 11)) * (0.4 + 0.6 * (1 - rd)), lump = nz(u, v, 96, 192, s + 12); mixv(o, 0.2 * (0.8 + 0.4 * lump), 0.32 * (0.8 + 0.4 * lump), 0.1, m); o.h += 0.08 * m * (0.6 + 0.4 * lump); o.ro = mix(o.ro, 0.98, m); }
-      else lichen(u, v, o, 0.12);
-    }; }
-    case 'pine': { const C = cells(5, 10, s + 3); return (u, v, o) => { // red plates between dark fissures
-      const { h: h0 } = furrows(u, v, 5, 4, 0.6); vor(C, u, v, 1, 3.5);
-      const h = mix(h0, 0.4 + 0.5 * ss(0.02, 0.1, (VR.d2 - VR.d1) * 0.5), 0.7), t = 0.8 + 0.25 * fbm(u, v, 24, 48, 3, s + 4), hr = hash(VR.id, 3, s);
-      rgb(o, (0.45 + 0.06 * hr) * t, (0.26 + 0.03 * hr) * t, 0.16 * t); shade(o, 0.3 + 0.85 * h); o.h = h + 0.03 * (fbm(u, v, 16, 32, 3, s + 6) - 0.5); o.ro = 0.9; lichen(u, v, o, 0.06);
-    }; }
-    case 'birch': case 'aspen': { const E = cells(3, 6, s + 8); return (u, v, o) => { // white skin, horizontal lenticels, dark patches / eye scars
-      const b = fbm(u, v, 4, 8, 4, s); if (style === 'birch') { rgb(o, 0.82 + 0.08 * b, 0.82 + 0.08 * b, (0.82 + 0.08 * b) * 0.97); } else rgb(o, (0.74 + 0.08 * b) * 0.97, 0.78 + 0.08 * b, (0.7 + 0.08 * b) * 0.92);
-      o.h = 0.6 + 0.05 * (b - 0.5); o.ro = 0.6;
-      const len = ss(style === 'birch' ? 0.88 : 0.92, 0.95, vn(u * 6, v * 180, 6, 180, s + 2)); shade(o, 1 - 0.7 * len); o.h -= 0.04 * len;
-      if (style === 'birch') { const pat = ss(0.62, 0.7, fbm(u, v, 3, 6, 5, s + 3)); mixv(o, 0.1, 0.1, 0.1, pat * 0.9); o.h -= 0.03 * pat; }
+    case 'oak': return furrowed({ nx: 7, ny: 5, ax: 3.4, warp: 0.07, w: 0.13, depth: 1, crack: 0.2, fib: 80, fibH: 0.14, tilt: 0.1, weather: 0.7, body: [0.3, 0.25, 0.2], top: [0.46, 0.43, 0.39], wall: [0.24, 0.15, 0.1], lichen: 0.55 });
+    case 'mossy': return furrowed({ nx: 7, ny: 5, ax: 3.4, warp: 0.07, w: 0.13, depth: 1, crack: 0.2, fib: 80, fibH: 0.14, tilt: 0.1, weather: 0.5, body: [0.27, 0.23, 0.18], top: [0.4, 0.39, 0.34], wall: [0.2, 0.14, 0.1], lichen: 0.3, moss: 0.95 });
+    case 'pine': return furrowed({ nx: 4, ny: 7, ax: 2.0, warp: 0.09, w: 0.075, depth: 0.85, crack: 0.3, rag: 0.04, fib: 40, fibH: 0.04, tilt: 0.25, weather: 0.35, terrace: 0.1, body: [0.5, 0.29, 0.17], top: [0.62, 0.45, 0.33], wall: [0.18, 0.13, 0.11], lichen: 0.2 });
+    case 'redwood': return furrowed({ nx: 12, ny: 3, ax: 7, warp: 0.07, w: 0.15, depth: 1, crack: 0.1, fib: 110, fibH: 0.22, tilt: 0.05, weather: 0.8, body: [0.47, 0.23, 0.14], top: [0.55, 0.44, 0.38], wall: [0.3, 0.13, 0.08], lichen: 0.1 });
+    case 'shagbark': return furrowed({ nx: 8, ny: 3, ax: 6.5, warp: 0.03, w: 0.07, depth: 0.95, crack: 0.25, fib: 90, fibH: 0.12, tilt: 0.45, weather: 0.75, body: [0.38, 0.35, 0.31], top: [0.55, 0.53, 0.49], wall: [0.16, 0.12, 0.1], lichen: 0.35 });
+    case 'cork': return furrowed({ nx: 5, ny: 7, ax: 1.9, warp: 0.15, w: 0.16, depth: 1.1, crack: 0.25, rag: 0.05, fib: 36, fibH: 0.05, tilt: 0.05, weather: 0.8, body: [0.52, 0.47, 0.4], top: [0.66, 0.62, 0.55], wall: [0.42, 0.18, 0.1], lichen: 0.4 });
+    case 'birch': case 'aspen': { const E = cells(3, 6, s + 8), D = cells(2, 5, s + 9); return (u, v, o) => { // papery white skin, lenticel dashes, black patches / eye scars, peeling curls
+      const b = fbm(u, v, 4, 8, 4, s);
+      if (style === 'birch') rgb(o, 0.84 + 0.08 * b, 0.83 + 0.08 * b, (0.8 + 0.08 * b)); else rgb(o, (0.74 + 0.08 * b) * 0.98, 0.76 + 0.08 * b, (0.69 + 0.08 * b) * 0.93);
+      mixv(o, 0.78, 0.7, 0.55, ss(0.6, 0.8, fbm(u, v, 5, 10, 3, s + 4)) * 0.3); // creamy tint
+      o.h = 0.6 + 0.04 * (b - 0.5) + 0.01 * (nz(u, v, 128, 256, s + 5) - 0.5); o.ro = 0.62;
+      const lv = vn(u * 7, v * 190, 7, 190, s + 2), len = ss(style === 'birch' ? 0.86 : 0.9, 0.93, lv), core = ss(0.93, 0.96, lv);
+      mixv(o, 0.42, 0.33, 0.27, len * 0.75); mixv(o, 0.08, 0.07, 0.06, core); o.h -= 0.03 * len + 0.02 * core;
+      const pn = vn(u * 2, v * 34, 2, 34, s + 6) * 0.7 + 0.3 * vn(u * 6, v * 34, 6, 34, s + 16), peel = ss(0.74, 0.77, pn) * (1 - ss(0.8, 0.83, pn)); // curled horizontal strip edge
+      mixv(o, 0.72, 0.52, 0.36, peel * 0.55); o.h += 0.04 * peel;
+      if (style === 'birch') { const pat = ss(0.63, 0.7, fbm(u, v, 3, 6, 5, s + 3)); vor(D, u, v, 1.6, 1); const dia = ss(0.3, 0.15, VR.d1) * (hash(VR.id, 2, s) < 0.4 ? 1 : 0); const k = Math.max(pat, dia); mixv(o, 0.09, 0.08, 0.08, k * 0.92); o.h -= 0.04 * k; o.ro = mix(o.ro, 0.9, k); }
       else { vor(E, u, v, 2.2, 1); if (hash(VR.id, 5, s) < 0.45) { const eye = ss(0.3, 0.12, VR.d1); mixv(o, 0.1, 0.1, 0.09, eye); o.h -= 0.06 * eye; } }
+      lichen(u, v, o, 0.15);
     }; }
-    case 'beech': return (u, v, o) => { // smooth silver-grey with soft mottling
-      const b = fbm(u, v, 3, 6, 5, s), m = ss(0.55, 0.7, fbm(u, v, 8, 16, 3, s + 1)), t = 0.85 + 0.2 * b;
-      rgb(o, 0.58 * t, 0.58 * t, 0.56 * t); mixv(o, 0.42, 0.46, 0.4, m * 0.5);
-      const ring = ss(0.9, 0.97, vn(u * 2, v * 40, 2, 40, s + 2)); shade(o, 1 - 0.15 * ring);
-      o.h = 0.55 + 0.05 * (b - 0.5) - 0.02 * ring; o.ro = 0.7; lichen(u, v, o, 0.1);
-    };
-    case 'cherry': return (u, v, o) => { // glossy red-brown, wide horizontal lenticels, peeling bands
-      const t = 0.82 + 0.25 * fbm(u, v, 6, 12, 4, s); rgb(o, 0.36 * t, 0.17 * t, 0.13 * t); o.h = 0.5 + 0.04 * (t - 0.95); o.ro = 0.45;
-      const len = ss(0.8, 0.9, vn(u * 3, v * 110, 3, 110, s + 2)); mixv(o, 0.55, 0.42, 0.32, len * 0.85); o.h += 0.05 * len;
-      const band = ss(0.72, 0.82, vn(u * 1, v * 14, 1, 14, s + 3)); mixv(o, 0.5, 0.32, 0.26, band * 0.25); o.h += 0.04 * band;
-      const edge = ss(0.7, 0.72, vn(u * 1, v * 14, 1, 14, s + 3)) * (1 - band); shade(o, 1 - 0.2 * edge);
-    };
+    case 'beech': return smooth({ col: [0.58, 0.58, 0.55], mott: [0.43, 0.48, 0.4], mottA: 0.55, wrinkle: 36, lent: 2, lentU: 1, lentV: 1, lentC: [0, 0, 0], lentH: 0, ro: 0.7, lichen: 0.45 });
+    case 'cherry': return smooth({ col: [0.38, 0.18, 0.13], mott: [0.3, 0.2, 0.18], mottA: 0.5, wrinkle: 22, lent: 0.82, lentU: 3, lentV: 120, lentC: [0.58, 0.45, 0.35], lentH: 0.05, ro: 0.42, lichen: 0.1 });
+    case 'smooth': return smooth({ col: [0.47, 0.4, 0.33], mott: [0.55, 0.47, 0.42], mottA: 0.5, wrinkle: 28, flute: 14, lent: 0.9, lentU: 4, lentV: 70, lentC: [0.3, 0.25, 0.2], lentH: -0.02, ro: 0.78, lichen: 0.2 });
     case 'plane': { const C = cells(4, 8, s + 3); const PAL = [[0.48, 0.47, 0.38], [0.78, 0.74, 0.6], [0.55, 0.5, 0.43], [0.62, 0.66, 0.5], [0.7, 0.68, 0.58]]; return (u, v, o) => { // camouflage of peeled plates
-      vor(C, u + 0.04 * (fbm(u, v, 3, 6, 3, s + 7) - 0.5), v + 0.04 * (fbm(u, v, 3, 6, 3, s + 8) - 0.5), 1, 1.2); const e = (VR.d2 - VR.d1) * 0.5, c = PAL[Math.floor(hash(VR.id, 1, s) * PAL.length)], t = 0.9 + 0.15 * fbm(u, v, 12, 24, 3, s + 4);
-      rgb(o, c[0] * t, c[1] * t, c[2] * t); const rim = ss(0.03, 0.0, e); shade(o, 1 - 0.15 * rim);
-      o.h = 0.5 + 0.08 * hash(VR.id, 2, s) + 0.04 * ss(0.0, 0.05, e) - 0.04 * rim; o.ro = 0.75;
+      vor(C, u + 0.05 * (fbm(u, v, 3, 6, 3, s + 7) - 0.5), v + 0.05 * (fbm(u, v, 3, 6, 3, s + 8) - 0.5), 1, 1.2); const e = (VR.d2 - VR.d1) * 0.5, c = PAL[Math.floor(hash(VR.id, 1, s) * PAL.length)], t = 0.88 + 0.18 * fbm(u, v, 12, 24, 3, s + 4);
+      rgb(o, c[0] * t, c[1] * t, c[2] * t); const rim = ss(0.035, 0.0, e), lip = ss(0.0, 0.02, e) * ss(0.06, 0.02, e); shade(o, 1 - 0.22 * rim); mixv(o, 0.85, 0.82, 0.72, lip * 0.25);
+      o.h = 0.5 + 0.08 * hash(VR.id, 2, s) + 0.05 * lip - 0.04 * rim + 0.01 * (nz(u, v, 128, 256, s + 5) - 0.5); o.ro = 0.75; lichen(u, v, o, 0.1);
     }; }
     case 'eucalyptus': return (u, v, o) => { // smooth, multicolour, vertical streaks and peeling strips
       const a = fbm(u, v, 2, 4, 4, s), b = fbm(u, v, 3, 6, 4, s + 1);
       rgb(o, 0.82, 0.78, 0.68); mixv(o, 0.6, 0.62, 0.6, ss(0.4, 0.6, a)); mixv(o, 0.75, 0.55, 0.45, ss(0.55, 0.7, b) * 0.8); mixv(o, 0.5, 0.56, 0.48, ss(0.6, 0.75, a * b * 2) * 0.6);
       const streak = vn(u * 24, v * 3, 24, 3, s + 2); shade(o, 0.92 + 0.12 * streak);
-      const strip = ss(0.72, 0.8, vn(u * 4, v * 5, 4, 5, s + 3)); mixv(o, 0.62, 0.5, 0.4, strip * 0.7); o.h = 0.5 + 0.04 * (a - 0.5) + 0.06 * strip; o.ro = 0.55;
+      const strip = ss(0.72, 0.8, vn(u * 4, v * 5, 4, 5, s + 3)), edge = ss(0.7, 0.72, vn(u * 4, v * 5, 4, 5, s + 3)) * (1 - strip); mixv(o, 0.62, 0.5, 0.4, strip * 0.7); shade(o, 1 - 0.25 * edge);
+      o.h = 0.5 + 0.04 * (a - 0.5) + 0.06 * strip - 0.02 * edge + 0.01 * (nz(u, v, 128, 256, s + 5) - 0.5); o.ro = 0.55;
     };
-    case 'redwood': return (u, v, o) => { // deep fibrous red ridges
-      const { rd, h: h0 } = furrows(u, v, 12, 4, 0.9), fib = vn(u * 64, v * 3, 64, 3, s + 7), h = h0 * (0.85 + 0.15 * fib);
-      const t = 0.8 + 0.25 * fbm(u, v, 24, 48, 3, s + 4); rgb(o, 0.46 * t, 0.22 * t, 0.14 * t); shade(o, 0.3 + 0.85 * h); o.h = h; o.ro = 0.95;
-      mixv(o, 0.3, 0.2, 0.16, (1 - rd) * 0.3);
-    };
-    case 'shagbark': { const C = cells(6, 4, s + 3); return (u, v, o) => { // long grey plates lifting at their ends
-      vor(C, u, v, 1, 6); const e = (VR.d2 - VR.d1) * 0.5, along = Math.abs(v * C.ny - VR.cy), lift = ss(0.6, 1.4, along);
-      const h = 0.2 + 0.5 * ss(0.02, 0.09, e) + 0.18 * lift * ss(0.02, 0.06, e), t = 0.8 + 0.25 * fbm(u, v, 20, 40, 3, s + 4);
-      rgb(o, 0.45 * t, 0.43 * t, 0.4 * t); shade(o, 0.3 + 0.85 * h); o.h = h + 0.03 * (vn(u * 40, v * 6, 40, 6, s + 5) - 0.5); o.ro = 0.92; lichen(u, v, o, 0.08);
-    }; }
-    case 'cork': { const C = cells(5, 8, s + 3); return (u, v, o) => { // thick blocks split by deep fissures
-      vor(C, u, v, 1, 1.4); const e = (VR.d2 - VR.d1) * 0.5 + 0.03 * (fbm(u, v, 12, 24, 3, s + 1) - 0.5), blk = ss(0.02, 0.12, e), t = 0.82 + 0.25 * fbm(u, v, 16, 32, 4, s + 4);
-      rgb(o, 0.6 * t, 0.55 * t, 0.48 * t); mixv(o, 0.25, 0.18, 0.13, 1 - blk); o.h = 0.15 + 0.75 * blk + 0.05 * (fbm(u, v, 24, 48, 3, s + 5) - 0.5); shade(o, 0.45 + 0.6 * o.h); o.ro = 0.95;
-    }; }
     case 'palm': return (u, v, o) => { // fibrous trunk with leaf-scar rings
       const rv = v * 8 + 0.06 * (fbm(u, v, 2, 4, 3, s) - 0.5), fr = rv - Math.floor(rv), gap = Math.min(fr, 1 - fr), groove = 1 - ss(0, 0.07, gap), fib = vn(u * 40, v * 16, 40, 16, s + 2);
       const t = 0.8 + 0.2 * fbm(u, v, 8, 16, 3, s + 3); rgb(o, 0.5 * t, 0.44 * t, 0.36 * t); shade(o, 0.85 + 0.25 * fib); mixv(o, 0.25, 0.2, 0.16, groove * 0.7);
       o.h = 0.55 + 0.1 * fib - 0.35 * groove; o.ro = 0.9;
     };
-    default: return (u, v, o) => { // smooth
-      const b = fbm(u, v, 4, 8, 5, s), t = 0.85 + 0.25 * b; rgb(o, 0.45 * t, 0.38 * t, 0.3 * t);
-      const ring = ss(0.9, 0.97, vn(u * 2, v * 30, 2, 30, s + 2)); shade(o, 1 - 0.2 * ring); o.h = 0.5 + 0.05 * (b - 0.5) - 0.03 * ring; o.ro = 0.75;
-    };
+    default: return smooth({ col: [0.45, 0.38, 0.3], mott: [0.38, 0.33, 0.27], mottA: 0.4, wrinkle: 30, lent: 2, lentU: 1, lentV: 1, lentC: [0, 0, 0], lentH: 0, ro: 0.75, lichen: 0.1 });
   }
 }
 
@@ -307,3 +323,22 @@ export function groundTexel({ style = 'auto', cg = [0.22, 0.32, 0.11], ct = [0.4
     if (aWd > 0) { creeper(o, u, v, s, aWd, CR, FL); weeds(o, u, v, s, aWd, WD); } // weeds and creepers crowd the grass out where they grow
   };
 }
+
+// ---------- material arrays (v17: pure, so a Web Worker can build them) ----------
+// M = bake() result → RGBA byte arrays for albedo (hue-rotated, AO lightly multiplied in), normal, 16-bit height
+// packed into R (high) + G (low), AO and roughness, plus the float height for the 16-bit PNG.
+export function materialArrays(M, depth, { hue = 0, aoMix = 0.45 } = {}) {
+  const { W, H, alb, h, ro } = M, n = W * H, ao = occlusion(h, W, H), o = { r: 0, g: 0, b: 0 };
+  const albedo = new Uint8ClampedArray(n * 4), height = new Uint8ClampedArray(n * 4), aoA = new Uint8ClampedArray(n * 4), rough = new Uint8ClampedArray(n * 4);
+  for (let i = 0; i < n; i++) {
+    o.r = alb[i * 3]; o.g = alb[i * 3 + 1]; o.b = alb[i * 3 + 2]; hueRotate(o, hue); const k = 1 - aoMix * (1 - ao[i]);
+    albedo[i * 4] = o.r * k * 255; albedo[i * 4 + 1] = o.g * k * 255; albedo[i * 4 + 2] = o.b * k * 255; albedo[i * 4 + 3] = 255;
+    const v = Math.round(h[i] * 65535); height[i * 4] = v >> 8; height[i * 4 + 1] = v & 255; height[i * 4 + 3] = 255;
+    aoA[i * 4] = aoA[i * 4 + 1] = aoA[i * 4 + 2] = ao[i] * 255; aoA[i * 4 + 3] = 255;
+    rough[i * 4] = rough[i * 4 + 1] = rough[i * 4 + 2] = ro[i] * 255; rough[i * 4 + 3] = 255;
+  }
+  return { W, H, depth, albedo, normal: normalsFromHeight(h, W, H, depth), height, ao: aoA, roughness: rough, h };
+}
+// bark tile sizes: quick (shown at once) and full (baked in the worker, swapped in when ready)
+export const BARK_QUICK = [128, 256], BARK_FULL = [512, 1024];
+export const barkArrays = (style, hue = 28, [W, H] = BARK_FULL, seed = 1) => materialArrays(bake(W, H, barkTexel(style, seed)), BARK_DEPTH[style] ?? 0.06, { hue: hue - 28 });

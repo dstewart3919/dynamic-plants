@@ -6,7 +6,9 @@ import { windify, setWindHeight, setLook, windState, applyWind } from '../shadin
 import { setAsset } from '../view.js';
 import { perVariant } from '../geometry.js';
 import { tuftCardsLod } from '../bake.js';
-import { renderPanel, windSection, speciesHeader, regenIfStale } from '../panels.js';
+import { renderPanel, windSection, speciesHeader, regenIfStale, animeSection, animeOpts } from '../panels.js';
+import { paintAnime } from '../../core/anime.js';
+import { oceanOpt, setOcean } from '../ocean.js';
 import { AQUATIC_PRESETS, makeAquaticVariants, buildAquatic } from '../../core/aquatic.js';
 import { scatter } from '../../core/flower.js';
 
@@ -19,7 +21,8 @@ function buildUnderwater(src) {
   const P = structuredClone(src), K = Math.max(1, Math.round(P.variants));
   const V = makeAquaticVariants(P, K), inst = scatter(P, K);
   const per = perVariant(inst, V.length);
-  const parts = (lod) => V.map((v, k) => ({ name: `v${k}`, geom: buildAquatic(P, v, lod), materials: aquaMat, role: 'flower', uvMode: 'none', instances: per[k], variant: { kind: P.kind, ...v, height: +v.height.toFixed(3) } }));
+  const paint = (g) => (P.anime ? paintAnime(g, animeOpts(P)) : g);
+  const parts = (lod) => V.map((v, k) => ({ name: `v${k}`, geom: paint(buildAquatic(P, v, lod)), materials: aquaMat, role: 'flower', uvMode: 'none', instances: per[k], variant: { kind: P.kind, ...v, height: +v.height.toFixed(3) } }));
   const lod0 = parts(0), H = Math.max(...lod0.map((p) => p.geom.height));
   setWindHeight(aquaMat, H);
   return {
@@ -56,6 +59,17 @@ function panelUnderwater(B) {
   V.slider('Patch radius (m)', aquaP, 'patchRadius', 0.2, 6, 0.05, re); V.slider('Clustering', aquaP, 'clump', 0, 1, 0.01, re);
   V.slider('Scale min', aquaP, 'scaleMin', 0.3, 1.5, 0.01, re); V.slider('Scale max', aquaP, 'scaleMax', 0.3, 2, 0.01, re);
   V.note('Plants sway with the Wind panel — read it as water current (low gust speed + high bend looks most underwater). Corals and sponges are rigid. Reef generators follow Coralize\'s split into stony corals, soft corals and sponges.');
+  const O = B.section('Ocean (preview water)');
+  O.check('Ocean water (FFT waves, caustics, haze)', oceanOpt, 'on', () => { setOcean(false); setOcean(true); renderPanel(); });
+  if (oceanOpt.on) {
+    O.slider('Sea state (Beaufort)', oceanOpt, 'sea', 0, 9, 0.1);
+    O.slider('Water surface height (m, 0 = auto)', oceanOpt, 'depth', 0, 20, 0.1);
+    O.slider('Water clarity', oceanOpt, 'clarity', 0.3, 3, 0.01);
+    O.slider('Caustics', oceanOpt, 'caustics', 0, 1.5, 0.01);
+    O.check('Marine snow', oceanOpt, 'snow');
+    O.note('From <b>sea-state-ocean</b>: FFT waves (3 cascades, JONSWAP + swell, Beaufort sea state), caustics worked out from the waves\' curvature at each plant\'s depth, sunlight absorbed along its path (red goes first), Snell\'s window and total internal reflection on the underside of the surface, the water\'s own scattered light as haze, a rippled sand bed and drifting marine snow. Preview only: nothing here is baked or exported. Drag the camera above the surface to look down through it.');
+  }
+  animeSection(B, aquaP, re);
   windSection(B);
   regenIfStale('underwater', re);
 }

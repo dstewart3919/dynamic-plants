@@ -5,7 +5,8 @@ import { windify, setWindHeight, setLook } from '../shading.js';
 import { setAsset } from '../view.js';
 import { perVariant } from '../geometry.js';
 import { tuftCardsLod } from '../bake.js';
-import { renderPanel, windSection, speciesHeader, regenIfStale } from '../panels.js';
+import { renderPanel, windSection, speciesHeader, regenIfStale, animeSection, animeOpts } from '../panels.js';
+import { paintAnime } from '../../core/anime.js';
 import { FLOWER_PRESETS, makeVariants, buildFlower, scatter } from '../../core/flower.js';
 
 const flowerP = { species: 'Daisy', ...structuredClone(FLOWER_PRESETS.Daisy) };
@@ -17,7 +18,8 @@ function buildFlowers(src) {
   const P = structuredClone(src), K = Math.max(1, Math.round(P.variants));
   const V = makeVariants(P, K), inst = scatter(P, K);
   const per = perVariant(inst, V.length);
-  const parts = (lod) => V.map((v, k) => ({ name: `v${k}`, geom: buildFlower(P, v, lod), materials: flowerMat, role: 'flower', uvMode: 'none', instances: per[k], variant: { ...v, height: +v.height.toFixed(3), openness: +v.openness.toFixed(3), bulb: +v.bulb.toFixed(4) } }));
+  const paint = (g) => (P.anime ? paintAnime(g, animeOpts(P)) : g);
+  const parts = (lod) => V.map((v, k) => ({ name: `v${k}`, geom: paint(buildFlower(P, v, lod)), materials: flowerMat, role: 'flower', uvMode: 'none', instances: per[k], variant: { ...v, height: +v.height.toFixed(3), openness: +v.openness.toFixed(3), bulb: +v.bulb.toFixed(4) } }));
   const lod0 = parts(0);
   const maxH = Math.max(...lod0.map((p) => p.geom.height)) * (P.scaleMax ?? 1.15);
   setWindHeight(flowerMat, maxH / (P.scaleMax ?? 1.15));
@@ -91,6 +93,7 @@ function panelFlowers(B) {
   H.slider('Petal base hue', flowerP.petalBase, 'h', 0, 360, 1, re);
   H.slider('Centre hue', flowerP.centerColor, 'h', 0, 360, 1, re);
   H.slider('Centre lightness', flowerP.centerColor, 'l', 0.05, 0.9, 0.01, re);
+  animeSection(B, flowerP, re);
   windSection(B);
   regenIfStale('flower', re);
 }
