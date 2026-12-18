@@ -10,8 +10,10 @@ import { spriteOpt, bakeSprite, spriteKey, OCTA_GLSL } from './bake.js';
 import { ensureLods, refreshLodButtons, updateStats, LOD_SCREEN } from './view.js';
 import { makeZip } from '../core/zip.js';
 import { WIND_ENCODING } from '../core/tree.js';
+import { collisionFor, pivotData, unityWindColors } from './collision.js';
+import { png16rgba, png8rgba } from '../core/png.js';
 
-export const opt = { exportName: '', windToColor: false, splitLods: false, bakePatch: true };
+export const opt = { exportName: '', colorData: 'ao', splitLods: false, bakePatch: true, collision: 'capsules', colLevel: 1, colMinR: 0.04, colMax: 24, foliageCol: 'none', shadowProxy: true, pivotPainter: false };
 let downloads = null;
 try { window.claude?.use?.('downloads').then((d) => { downloads = d; }).catch(() => {}); } catch { /* not in Claude */ }
 // plain copy for GLTFExporter: no shader patches, no preview-only userData (it would land in glTF extras).
@@ -22,12 +24,19 @@ function exportMaterial(m) {
   const list = [].concat(m).map((x) => { if (x.userData?.exportAs) x = x.userData.exportAs; if (matCache.has(x)) return matCache.get(x); const ud = x.userData; x.userData = {}; const c = x.clone(); x.userData = ud; c.wireframe = false; c.onBeforeCompile = () => {}; matCache.set(x, c); return c; });
   return Array.isArray(m) ? list : list[0];
 }
+// v19: COLOR_0 = baked AO (default) | our _WIND | Unity-style wind colours; TEXCOORD_1 = Pivot Painter element texel
+function geomFor(a, p) {
+  const geo = toGeometry(p.geom, { windAsColor: opt.colorData === 'wind' && !!p.geom.wind });
+  if (opt.colorData === 'unity' && a.pivots && p.geom.wind) geo.setAttribute('color', new THREE.BufferAttribute(unityWindColors(p.geom, a.pivots, p.role === 'cards'), 4));
+  if (opt.pivotPainter && a.pp) { const n = p.geom.position.length / 3, uv = new Float32Array(n * 2), E = p.geom.elem; for (let v = 0; v < n; v++) { const [u, w] = a.pp.uvOf(E ? E[v] | 0 : 0); uv[v * 2] = u; uv[v * 2 + 1] = w; } geo.setAttribute('uv1', new THREE.BufferAttribute(uv, 2)); }
+  return geo;
+}
 function sceneFor(a, lodIdx) {
   const root = new THREE.Group(); root.name = a.name;
   for (const i of lodIdx) {
     const g = new THREE.Group(); g.name = `${a.name}_LOD${i}`;
     for (const p of a.lods[i]) {
-      const mesh = new THREE.Mesh(toGeometry(p.geom, { windAsColor: opt.windToColor && !!p.geom.wind }), exportMaterial(p.materials));
+      const mesh = new THREE.Mesh(geomFor(a, p), exportMaterial(p.materials));
       mesh.name = `${a.name}_${p.name}_LOD${i}`; g.add(mesh);
     }
     root.add(g);
@@ -53,6 +62,7 @@ export async function exportAsset() {
     ensureLods(a); refreshLodButtons(); updateStats();
     const name = slug(opt.exportName || a.name) || 'asset';
     const lodIdx = a.lods.map((_, i) => i);
+    a.pp = opt.pivotPainter && a.pivots ? pivotData(a.pivots) : null;
     const files = [{ name: `${name}.glb`, data: await glbOf(sceneFor({ ...a, name }, lodIdx)) }];
     if (opt.splitLods && lodIdx.length > 1) for (const i of lodIdx) files.push({ name: `${name}_LOD${i}.glb`, data: await glbOf(sceneFor({ ...a, name }, [i])) });
     if (spriteOpt.view) {
@@ -66,7 +76,7 @@ export async function exportAsset() {
     const manifest = {
       generator: 'DynamicPlants', asset: name, kind: a.kind, units: 'metres', up: '+Y', created: new Date().toISOString(),
       lods: lodIdx.map((i) => ({ node: `${name}_LOD${i}`, tris: trisOf(a.lods[i]), verts: a.lods[i].reduce((s, p) => s + vertCount(p.geom), 0), parts: a.lods[i].map((p) => p.name) })),
-      vertexData: hasWind ? { attribute: '_WIND (vec4 float)', mirroredTo: opt.windToColor ? 'COLOR_0' : null, encoding: WIND_ENCODING, COLOR_0: opt.windToColor ? 'wind data (do not multiply into albedo)' : 'baked AO + per-card tint (multiply into albedo)' } : null,
+      vertexData: hasWind ? { attribute: '_WIND (vec4 float)', mirroredTo: opt.colorData === 'wind' ? 'COLOR_0' : null, encoding: WIND_ENCODING, COLOR_0: { ao: 'baked AO + per-card tint (multiply into albedo)', wind: 'wind data = _WIND (do not multiply into albedo)', unity: 'Unity-style wind (Modular Tree convention): R = hierarchy depth (0 trunk … 1 leaves), G = position along its branch (0 pivot → 1 tip; bend weight), B = per-branch random phase, A = 1. Do not multiply into albedo.' }[opt.colorData] } : null,
       optimization: { lod0: a.optLog || null, lods: a.lodLog || null },
       info: a.info,
     };
@@ -107,6 +117,24 @@ export async function exportAsset() {
     manifest.lodScreenHeights = { thresholds: LOD_SCREEN, note: 'Switch to LOD i+1 when the asset\'s bounding height on screen falls below thresholds[i] (fraction of the screen height). The preview cross-fades each switch over 0.35 s with a screen-door dither (Unity LODGroup cross-fade / Unreal dithered LOD transition do the same).' };
     if (a.crown) manifest.crown = { ...a.crown, note: 'Crown self-shade (after SmartCore SmartTrees): sunlight reaching a leaf × exp(-k × metres of this ellipsoid crossed toward the sun). See foliage shading in DynamicPlants shading.js.' };
     if (a.ground) manifest.ground = { node: `${name}_ground`, tileMetres: +a.ground.tileM.toFixed(4), style: a.ground.style, tris: trisOf([a.ground]), note: 'One plane shared by all LODs. UVs = metres / tileMetres (tileable patches: the tile divides the square exactly). COLOR_0.rgb = contact shadow under clumps (multiply into albedo); COLOR_0.a = soft round edge (material is alpha-blended for round patches; opaque, alpha 1, on tileable squares).' };
+    // v19 collision (Cosmo Tree Gen), shadow proxy, Pivot Painter data
+    if (a.skeleton && (opt.collision !== 'none' || opt.foliageCol !== 'none')) {
+      const col = collisionFor(a, name, opt);
+      if (col.json.meshes) { files.push({ name: `${name}_collision.glb`, data: await glbOf(col.scene) }, { name: 'collision.json', data: JSON.stringify(col.json, null, 1) }); manifest.collision = { file: `${name}_collision.glb`, json: 'collision.json', capsules: col.json.capsules.length, meshes: col.json.meshes, tris: col.json.tris }; }
+    }
+    if (opt.shadowProxy && a.shadowProxy) {
+      const sp = a.shadowProxy(), g = new THREE.Group(); g.name = `${name}_shadow`;
+      const sm = new THREE.MeshBasicMaterial({ color: 0x404040 }); sm.name = 'shadow_only';
+      for (const p of sp) { const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(p.geom.position, 3)); geo.setIndex(new THREE.BufferAttribute(p.geom.index, 1)); const m = new THREE.Mesh(geo, sm); m.name = `${name}_shadow_${p.name}`; g.add(m); } // positions only: no textures, colours or wind
+      files.push({ name: `${name}_shadow.glb`, data: await glbOf(g) });
+      manifest.shadowProxy = { file: `${name}_shadow.glb`, tris: trisOf(sp), note: 'A cheap stand-in that only casts shadows: place it with the tree and set it to shadows-only (Unity: Cast Shadows = Shadows Only; Unreal: Hidden In Game + Cast Hidden Shadow; Godot: Cast Shadow = Shadows Only). Turn shadow casting off on the real LODs.' };
+    }
+    if (a.pp) {
+      const P = a.pp;
+      files.push({ name: `textures/${name}_pp_position.png`, data: png16rgba(P.pos16, P.W, P.H) }, { name: `textures/${name}_pp_xvector.png`, data: png8rgba(P.x8, P.W, P.H) });
+      files.push({ name: 'pivots.json', data: JSON.stringify({ elements: a.pivots.length, texture: [P.W, P.H], boundsMin: P.mn.map((x) => +x.toFixed(4)), boundsSize: P.size.map((x) => +x.toFixed(4)), maxExtent: +P.maxExt.toFixed(4), items: a.pivots.map((e) => ({ pivot: e.pivot.map((x) => +x.toFixed(4)), x: e.x.map((x) => +x.toFixed(4)), extent: +e.extent.toFixed(4), parent: e.parent, level: e.level })) }) });
+      manifest.pivotPainter = { textures: { position: `textures/${name}_pp_position.png`, xVector: `textures/${name}_pp_xvector.png` }, json: 'pivots.json', uv: 'TEXCOORD_1 = centre of the element\'s texel', note: 'Pivot Painter 2.0 data, one element per branch: position texture RGB = pivot (normalise back with boundsMin + rgb × boundsSize, metres, +Y up), A = parent element index (a root points at itself) as a 16-bit integer; x-vector texture RGB = branch direction × 0.5 + 0.5, A = extent / maxExtent. Unreal\'s PivotPainter2 material functions expect half-float textures in centimetres, Z up: convert with pivots.json (or sample these and rescale in the material). Leaves belong to the branch they grow on.' };
+    }
     files.push({ name: 'manifest.json', data: JSON.stringify(manifest, null, 2) });
     if (a.lods.flat().some((p) => p.materials?.userData?.foliage || [].concat(p.materials).some((m) => m?.userData?.foliage))) files.push({ name: 'foliage_fragment.glsl', data: `// DynamicPlants foliage shading for MeshStandardMaterial (three.js). Needs from the vertex stage:\n//   varying float vFolH = sqrt(_WIND.a)  (0 root → 1 tip)   varying vec3 vFolW = world position\n// uniforms: uTrans (translucency, ${windU.uTrans.value.toFixed(2)} here), uDew (${windU.uDew.value.toFixed(2)}), uSheen (${windU.uSheen.value.toFixed(2)}), uSunV (view-space dir to sun), uSunC (sun colour × intensity / π)\nvarying float vFolH;\nvarying vec3 vFolW;\nuniform float uTrans;\nuniform float uDew;\nuniform float uSheen;\nuniform vec3 uSunV;\nuniform vec3 uSunC;\n${FOL_FRAG}\n` });
     if (hasWind) files.push({ name: 'wind_vertex.glsl', data: `// DynamicPlants wind v2 — three.js / GLSL ES 3.0 vertex snippet.\n// 1) declare: attribute vec4 wind (the _WIND attribute) + the uniforms below; uAmp = plant height in metres.\n// 2) add the functions before main(); 3) insert the block after #include <begin_vertex>.\n// Defaults: uWind 1, uDir (1,0,0.35), uGust 0.7, uGustScale 1/6, uGustSpeed 2.2, uFlutter 1, uFlutterSpeed 1, uBend 1.\n// Interaction: uTouch = world point to push away from (player / cursor), uTouchStr 0..1 (ease it for spring-back), uTouchR radius (m).\nattribute vec4 wind;\n${WIND_UNIFORMS}${WIND_FUNCS}\n// --- after <begin_vertex> ---${WIND_GLSL(false)}\n` });
@@ -133,7 +161,16 @@ export function openExport() {
   box.append(el('h3', {}, 'Export'));
   B.text('File name', opt, 'exportName');
   B.check('Also write one .glb per LOD', opt, 'splitLods');
-  if (a.lods[0].some((p) => p.geom.wind) && !a.flowers) B.check('Put wind data in COLOR_0 (replaces baked AO)', opt, 'windToColor');
+  if (a.lods[0].some((p) => p.geom.wind) && !a.flowers) B.select('COLOR_0 holds', opt, 'colorData', [['ao', 'Baked AO + tint (default)'], ['wind', 'Our wind data (_WIND)'], ...(a.pivots ? [['unity', 'Unity wind colours (depth, bend, phase)']] : [])]);
+  if (a.skeleton) {
+    B.select('Collision (trunk + limbs)', opt, 'collision', [['capsules', 'Capsules (convex, UCX_)'], ['none', 'None']]);
+    B.select('Collision up to', opt, 'colLevel', [[0, 'Trunk only'], [1, 'Trunk + main limbs'], [2, 'Trunk + 2 branch levels']]);
+    B.text('Thinnest collision limb (m radius)', opt, 'colMinR');
+    B.text('Most collision shapes (cheaper physics)', opt, 'colMax');
+    B.select('Foliage collision', opt, 'foliageCol', [['none', 'None (walk-through)'], ['hull', 'One convex hull'], ['spheres', 'Spheres per leaf clump']]);
+    B.check('Shadow proxy (_shadow.glb)', opt, 'shadowProxy');
+    B.check('Pivot Painter wind data (TEXCOORD_1 + textures)', opt, 'pivotPainter');
+  }
   if (a.flowers) { B.check('Also bake the whole patch into one mesh (_patch.glb)', opt, 'bakePatch'); B.note('Flowers export as variant meshes + <code>instances.json</code> (position, yaw, scale, tint per instance) for instanced rendering.'); }
   B.note(`${a.optLog || ''}<br>LODs are generated now; any level that saves less than 20% over the previous one is dropped.`);
   B.buttons(['Cancel', closeExport], ['Download .zip', exportAsset, 'primary']);

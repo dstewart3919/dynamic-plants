@@ -67,7 +67,9 @@ function panelUnderwater(B) {
     O.slider('Water clarity', oceanOpt, 'clarity', 0.3, 3, 0.01);
     O.slider('Caustics', oceanOpt, 'caustics', 0, 1.5, 0.01);
     O.check('Marine snow', oceanOpt, 'snow');
-    O.note('From <b>sea-state-ocean</b>: FFT waves (3 cascades, JONSWAP + swell, Beaufort sea state), caustics worked out from the waves\' curvature at each plant\'s depth, sunlight absorbed along its path (red goes first), Snell\'s window and total internal reflection on the underside of the surface, the water\'s own scattered light as haze, a rippled sand bed and drifting marine snow. Preview only: nothing here is baked or exported. Drag the camera above the surface to look down through it.');
+    O.check('Bubbles (dive burst + streams)', oceanOpt, 'bubbles');
+    O.check('Waterline lens (split view, meniscus, drops)', oceanOpt, 'waterline');
+    O.note('From <b>sea-state-ocean</b>: FFT waves (3 cascades, JONSWAP + swell, Beaufort sea state), caustics worked out from the waves\' curvature at each plant\'s depth, sunlight absorbed along its path (red goes first), Snell\'s window and total internal reflection on the underside of the surface, the water\'s own scattered light as haze, a rippled sand bed and drifting marine snow. Preview only: nothing here is baked or exported. Drag the camera above the surface to look down through it; crossing the surface splits the view at the waterline with a refracting meniscus, a dive sends up a burst of bubbles and surfacing leaves drops on the lens.');
   }
   animeSection(B, aquaP, re);
   windSection(B);
