@@ -9,13 +9,13 @@
 //    scattered light) outside; the under-water haze (uwScatter) replaces fog; a sand bed with ripples and weed
 //    patches; drifting marine snow. Water colour and absorption follow the demo's clear-ocean coefficients.
 import * as THREE from 'three';
-import { scene, renderer, camera, sun, frameHooks, setSceneExtras, assetRoot } from './viewport.js';
+import { scene, renderer, camera, sun, frameHooks, setSceneExtras, assetRoot, renderOverride } from './viewport.js';
 import { state } from './state.js';
 import { windU, windify, texFrom } from './shading.js';
 
 const G = 9.81, LC = [500, 68, 9.4], KMIN = [2 * Math.PI / LC[0], 2 * Math.PI * 6 / LC[1], 2 * Math.PI * 6 / LC[2], 0], KMAX = [KMIN[1], KMIN[2], 1e9, 0], REPEAT_T = 400;
 const N = 128;
-export const oceanOpt = { on: true, sea: 3, depth: 0, clarity: 1, caustics: 1, snow: true, sunEl: 55 };
+export const oceanOpt = { on: true, sea: 3, depth: 0, clarity: 1, caustics: 1, snow: true, sunEl: 55, waterline: true, bubbles: true };
 
 // ---------- spectrum parameters (CPU, from seaParams / ampFor) ----------
 function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
@@ -214,6 +214,126 @@ function sandTexture() { // sand with ripples and grain (after the demo's sand),
   g.putImageData(im, 0, 0);
   const t = texFrom(c, true); t.repeat.set(30, 30); return t;
 }
+// ---------- v19: bubbles (sea-state-ocean VS_BUBBLE / FS_BUBBLE) ----------
+// instances 0–259: the burst when the camera dives (rising faster as they go, wobbling, gone after ~3 s);
+// 260–339: three slow streams rising from the sand near the plant (ours), looping
+const BUBBLE_BURST = 260, BUBBLE_ALL = 340;
+function bubbleMesh() {
+  const g = new THREE.InstancedBufferGeometry(); g.instanceCount = BUBBLE_ALL;
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, -1, 1, 0, 1, 1, 0]), 3)); g.setIndex([0, 1, 2, 2, 1, 3]);
+  const id = new Float32Array(BUBBLE_ALL); for (let i = 0; i < BUBBLE_ALL; i++) id[i] = i; g.setAttribute('aId', new THREE.InstancedBufferAttribute(id, 1));
+  const m = new THREE.ShaderMaterial({
+    uniforms: { uDiveAge: { value: 99 }, uDivePos: { value: new THREE.Vector3() }, uDiveFwd: { value: new THREE.Vector3() }, uDiveRight: { value: new THREE.Vector3() }, uTime: windU.uTime, uWaterY: windU.uWaterY, uUwCol: windU.uUwCol, uSigmaT: windU.uSigmaT, uStreams: { value: 1 }, uSpan: { value: 1 } },
+    vertexShader: `attribute float aId; uniform float uDiveAge, uTime, uWaterY, uStreams, uSpan; uniform vec3 uDivePos, uDiveFwd, uDiveRight, uUwCol, uSigmaT; varying vec2 vC; varying vec3 vCol;
+vec3 h31(float p){ vec3 q = fract(vec3(p) * vec3(0.1031, 0.1030, 0.0973)); q += dot(q, q.yxz + 33.33); return fract((q.xxy + q.yzz) * q.zyx); }
+void main(){
+  vec3 h = h31(aId * 3.17 + 1.3), k = h31(aId * 7.31 + 4.1); vC = position.xy; vCol = vec3(0.0);
+  vec3 p; float a = 1.0, sz;
+  if (aId < ${BUBBLE_BURST}.0) {
+    float age = uDiveAge - h.x * 0.6;
+    if (age < 0.0 || age > 3.2) { gl_Position = vec4(0.0, 0.0, -2.0, 1.0); return; }
+    vec3 p0 = uDivePos + uDiveFwd * (1.0 + k.z * 1.9) + uDiveRight * (k.x - 0.5) * (0.6 + k.z * 1.8) + vec3(0.0, (k.y - 0.75) * 1.2, 0.0);
+    p = p0 + vec3(0.0, (0.3 + 0.6 * h.y) * age + 0.25 * age * age, 0.0) + 0.05 * vec3(sin(age * 11.0 + h.z * 30.0), 0.0, cos(age * 8.0 + h.x * 20.0));
+    a = 1.0 - smoothstep(2.4, 3.2, age); sz = mix(0.003, 0.016, h.z * h.z);
+  } else {
+    if (uStreams < 0.5) { gl_Position = vec4(0.0, 0.0, -2.0, 1.0); return; }
+    float s = floor(h.x * 3.0), T = uWaterY / 0.35, t = fract(uTime / T + h.y);
+    vec3 vent = vec3(cos(s * 2.4 + 0.7), 0.0, sin(s * 2.4 + 0.7)) * uSpan * (0.6 + 0.25 * s);
+    p = vent + vec3(0.04 * sin(t * 40.0 + h.z * 6.0) * t, t * uWaterY, 0.04 * cos(t * 33.0 + h.x * 6.0) * t);
+    sz = mix(0.004, 0.012, h.z) * (1.0 + t); a = smoothstep(0.0, 0.05, t) * (1.0 - smoothstep(0.92, 1.0, t));
+  }
+  if (p.y > uWaterY - 0.02) { gl_Position = vec4(0.0, 0.0, -2.0, 1.0); return; }
+  vec4 mv = viewMatrix * vec4(p, 1.0); float d = -mv.z, s2 = max(sz, d * 0.0016);
+  mv.xy += position.xy * s2; gl_Position = projectionMatrix * mv;
+  vCol = (uUwCol * 6.0 + vec3(0.6) * exp(-uSigmaT * max(uWaterY - p.y, 0.0))) * (sz / s2) * a * exp(-uSigmaT * d);
+}`,
+    fragmentShader: `varying vec2 vC; varying vec3 vCol;
+void main(){ float r = length(vC); if (r > 1.0) discard; float rim = smoothstep(0.6, 0.92, r) * (1.0 - smoothstep(0.92, 1.0, r)); float hl = 1.0 - smoothstep(0.0, 0.28, length(vC - vec2(-0.35, 0.38)));
+  gl_FragColor = vec4(vCol * (rim * 0.7 + hl * 1.4 + 0.05), 0.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  });
+  const mesh = new THREE.Mesh(g, m); mesh.frustumCulled = false; mesh.renderOrder = 5; return mesh;
+}
+// ---------- v19: waterline post pass (sea-state-ocean FS_COMP waterline mask + FS_FINAL meniscus band + lens drops) ----------
+// The scene renders into a half-float target; a full-screen pass then decides per pixel whether the point on a lens
+// plane 0.9 m in front of the camera is under the displaced water surface. Pixels under it (while the camera is
+// still above) get the water's haze; along the boundary a refracting meniscus band wobbles; after surfacing,
+// droplets run on the lens for ~5 s. Then ACES + sRGB as usual.
+const LENS = 0.9;
+let post = null;
+function makePost() {
+  const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(4, 4) });
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { tScene: { value: rt.texture }, tDepth: { value: rt.depthTexture }, uD0: { value: null }, uD1: { value: null }, uD2: { value: null }, uOL: windU.uOL, uWaterY: windU.uWaterY, uSigmaT: windU.uSigmaT, uUwCol: windU.uUwCol, uSunRefr: windU.uSunRefr, uUnder: windU.uUnder,
+      uCam: { value: new THREE.Vector3() }, uRight: { value: new THREE.Vector3() }, uUp: { value: new THREE.Vector3() }, uFwd: { value: new THREE.Vector3() }, uTan: { value: new THREE.Vector2() }, uRes: { value: new THREE.Vector2() }, uNear: { value: 0.01 }, uFar: { value: 500 }, uWet: { value: 0 }, uTime: windU.uTime, uBand: { value: 10 }, uLine: { value: 1 } },
+    vertexShader: 'varying vec2 vUv; void main(){ vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: `uniform sampler2D tScene, tDepth, uD0, uD1, uD2; uniform vec4 uOL; uniform float uWaterY, uUnder, uNear, uFar, uWet, uTime, uBand, uLine; uniform vec3 uSigmaT, uUwCol, uSunRefr, uCam, uRight, uUp, uFwd; uniform vec2 uTan, uRes; varying vec2 vUv;
+float oHg(float mu, float g){ float gg = g * g; return (1.0 - gg) / (12.566371 * pow(max(1.0 + gg - 2.0 * g * mu, 1e-4), 1.5)); }
+vec3 uwScatter(vec3 dir, float depth){ float up = smoothstep(-0.8, 1.0, dir.y); vec3 c = uUwCol * (0.07 + 0.93 * up * up * sqrt(up)); c += uUwCol * oHg(dot(dir, uSunRefr), 0.72) * 3.0; return c * exp(-uSigmaT * max(depth, 0.0) * 0.6); }
+float waterH(vec2 x){ return uWaterY + textureLod(uD0, x / uOL.x, 0.0).y + textureLod(uD1, x / uOL.y, 0.0).y + textureLod(uD2, x / uOL.z, 0.0).y; }
+vec3 h31(float p){ vec3 q = fract(vec3(p) * vec3(0.1031, 0.1030, 0.0973)); q += dot(q, q.yxz + 33.33); return fract((q.xxy + q.yzz) * q.zyx); }
+vec3 drops(vec2 uv, vec3 col, float scale, float seed){
+  vec2 asp = vec2(uRes.x / uRes.y, 1.0), p = uv * asp * scale + vec2(0.0, uTime * 0.02 * scale / 7.0), id = floor(p), f = fract(p) - 0.5;
+  vec3 h = h31(id.x * 71.3 + id.y * 17.9 + seed); if (h.z > uWet) return col;
+  vec2 c = (h.xy - 0.5) * 0.5; float r = mix(0.12, 0.3, h.x * h.y); vec2 q = (f - c) / r; float d2 = dot(q, q); if (d2 >= 1.0) return col;
+  float z = sqrt(1.0 - d2); vec2 off = -q * (1.0 - z * 0.6) * r / (asp * scale) * 1.6;
+  vec3 dc = textureLod(tScene, uv + off, 0.0).rgb * (0.78 + 0.3 * z) + vec3(1.0) * pow(max(0.0, 1.0 - length(q - vec2(-0.35, 0.4)) * 2.2), 4.0) * 0.6;
+  return mix(col, dc, 1.0 - smoothstep(0.8, 1.0, d2));
+}
+void main(){
+  vec3 col = textureLod(tScene, vUv, 0.0).rgb; float zd = textureLod(tDepth, vUv, 0.0).r;
+  vec2 ndc = vUv * 2.0 - 1.0; vec3 rd = normalize(uFwd + ndc.x * uTan.x * uRight + ndc.y * uTan.y * uUp); float cosF = dot(rd, uFwd);
+  float zl = 2.0 * uNear * uFar / (uFar + uNear - (zd * 2.0 - 1.0) * (uFar - uNear)), dist = zd >= 0.999999 ? 300.0 : min(zl / cosF, 300.0);
+  float px = 1e4;
+  if (uLine > 0.5) {
+    vec3 pn = uCam + rd * (${LENS} / cosF); float s = pn.y - waterH(pn.xz); px = s / max(fwidth(s), 1e-7);
+    float under = clamp(0.5 - px, 0.0, 1.0);
+    if (uUnder < 0.5 && under > 0.0) { vec3 T = exp(-uSigmaT * dist); col = mix(col, col * T + uwScatter(rd, max(uWaterY - uCam.y, 0.0)) * (1.0 - T), under); }
+    if (uUnder > 0.5 && under < 1.0) col = mix(col, col * 1.25 + vec3(0.04, 0.05, 0.06), (1.0 - under) * 0.6); // lens above water while the camera is under: lift the haze a little
+    float bw = uBand, ax = abs(px);
+    if (ax < bw * 3.0) { // meniscus band
+      vec2 g = vec2(dFdx(px), dFdy(px)); float gl = length(g); vec2 n = gl > 1e-4 ? g / gl : vec2(0.0, 1.0), tng = vec2(n.y, -n.x);
+      float x = px / bw, along = dot(vUv * uRes, tng), wob = 0.75 + 0.25 * sin(along * 0.05 + uTime * 2.1) * sin(along * 0.013 - uTime * 0.7), prof = exp(-x * x * 0.7);
+      vec2 off = -n * x * prof * wob * bw * 1.25 / uRes; vec3 b;
+      b.r = textureLod(tScene, vUv + off * 1.1, 0.0).r; b.g = textureLod(tScene, vUv + off, 0.0).g; b.b = textureLod(tScene, vUv + off * 0.9, 0.0).b;
+      vec3 bl = textureLod(tScene, vUv + off + tng * 2.0 / uRes, 0.0).rgb + textureLod(tScene, vUv + off - tng * 2.0 / uRes, 0.0).rgb;
+      b = mix(b, bl * 0.5, 0.35); b *= 1.0 - 0.55 * exp(-x * x * 10.0);
+      float rim = exp(-(x - 0.55) * (x - 0.55) * 14.0) + 0.6 * exp(-(x + 0.7) * (x + 0.7) * 10.0); b += (b * 0.6 + 0.05) * rim;
+      col = mix(col, b, 1.0 - smoothstep(1.6, 3.0, ax / bw));
+    }
+  }
+  if (uWet > 0.0) { col = drops(vUv, col, 7.0, 3.0); col = drops(vUv, col, 13.0, 9.0); }
+  gl_FragColor = vec4(col, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`,
+    depthTest: false, depthWrite: false,
+  });
+  const quad = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3)), mat); quad.frustumCulled = false;
+  const ps = new THREE.Scene(); ps.add(quad);
+  return { rt, mat, ps, cam: new THREE.OrthographicCamera() };
+}
+const _v = new THREE.Vector2();
+function renderWithPost() {
+  // performance: the extra target + full-screen pass only run while the lens can touch the water (or drips)
+  const wet = oceanOpt.waterline && !wasUnder && simClock - wetT < 5;
+  if (!oceanOpt.waterline || (Math.abs(camera.position.y - windU.uWaterY.value) > 1.5 + 0.4 * oceanOpt.sea && !wet)) { renderer.render(scene, camera); return; }
+  if (!post) post = makePost();
+  renderer.getDrawingBufferSize(_v);
+  if (post.rt.width !== _v.x || post.rt.height !== _v.y) { post.rt.setSize(_v.x, _v.y); post.rt.depthTexture.image.width = _v.x; post.rt.depthTexture.image.height = _v.y; }
+  renderer.setRenderTarget(post.rt); renderer.render(scene, camera); renderer.setRenderTarget(null);
+  const u = post.mat.uniforms, e = camera.matrixWorld.elements;
+  u.uCam.value.copy(camera.position); u.uRight.value.set(e[0], e[1], e[2]).normalize(); u.uUp.value.set(e[4], e[5], e[6]).normalize(); u.uFwd.value.set(-e[8], -e[9], -e[10]).normalize();
+  const ty = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2); u.uTan.value.set(ty * camera.aspect, ty); u.uRes.value.copy(_v); u.uNear.value = camera.near; u.uFar.value = camera.far;
+  u.uBand.value = Math.max(7, _v.y * 0.028); u.uLine.value = oceanOpt.waterline ? 1 : 0;
+  const d = sim.asm; u.uD0.value = d[0].texture[0]; u.uD1.value = d[1].texture[0]; u.uD2.value = d[2].texture[0];
+  u.uWet.value = oceanOpt.waterline && !wasUnder ? Math.max(0, 1 - (simClock - wetT) / 5) * 0.85 : 0;
+  renderer.render(post.ps, post.cam);
+}
+let wasUnder = false, wetT = -99, diveT = -99, simClock = 0;
 let O = null;
 function build() {
   sim = makeSim();
@@ -229,8 +349,9 @@ function build() {
     fragmentShader: 'varying float vA; void main(){ vec2 c = gl_PointCoord - 0.5; float a = smoothstep(0.5, 0.1, length(c)) * vA * 0.55; if (a < 0.01) discard; gl_FragColor = vec4(vec3(0.85, 0.92, 0.95), a); }',
     transparent: true, depthWrite: false });
   const snow = new THREE.Points(snowG, snowM); snow.frustumCulled = false;
-  const root = new THREE.Group(); root.name = 'ocean'; root.add(dome, sand, surf, snow);
-  O = { root, surf, dome, sand, snow, snowM };
+  const bubbles = bubbleMesh();
+  const root = new THREE.Group(); root.name = 'ocean'; root.add(dome, sand, surf, snow, bubbles);
+  O = { root, surf, dome, sand, snow, snowM, bubbles };
 }
 function updateLight() {
   const sd = sun.position.clone().normalize(), el = Math.asin(Math.max(0.05, sd.y)), ce = Math.cos(el), st = ce / 1.333, ct = Math.sqrt(1 - st * st), hl = Math.hypot(sd.x, sd.z) || 1;
@@ -251,19 +372,26 @@ export function setOcean(on) {
     scene.add(O.root); setSceneExtras(false);
     const d = sim.asm; Object.assign(windU.uOG1, { value: d[1].texture[1] }); windU.uOG2.value = d[2].texture[1]; windU.uHess1.value = sim.hess.texture[0]; windU.uHess2.value = sim.hess.texture[1];
     const su = O.surf.material.uniforms; su.uD0.value = d[0].texture[0]; su.uD1.value = d[1].texture[0]; su.uD2.value = d[2].texture[0]; su.uG0.value = d[0].texture[1]; su.uG1.value = d[1].texture[1]; su.uG2.value = d[2].texture[1];
-    windU.uOcean.value = 1;
-  } else { if (O) scene.remove(O.root); setSceneExtras(true); windU.uOcean.value = 0; windU.uUnder.value = 0; }
+    windU.uOcean.value = 1; renderOverride.fn = renderWithPost;
+  } else { if (O) scene.remove(O.root); setSceneExtras(true); windU.uOcean.value = 0; windU.uUnder.value = 0; renderOverride.fn = null; }
 }
 export const oceanActive = () => active;
-let lastAsset = null;
+let lastAsset = null, span = 1;
 frameHooks.push((dt) => {
   if (!active) return;
-  if (state.asset !== lastAsset) { lastAsset = state.asset; const b = new THREE.Box3().setFromObject(assetRoot); if (!b.isEmpty()) setWaterAuto(b.max.y); }
+  if (state.asset !== lastAsset) { lastAsset = state.asset; const b = new THREE.Box3().setFromObject(assetRoot); if (!b.isEmpty()) { setWaterAuto(b.max.y); span = Math.max(0.4, Math.max(b.max.x - b.min.x, b.max.z - b.min.z) * 0.5); } }
   windU.uWaterY.value = oceanOpt.depth > 0 ? oceanOpt.depth : waterAuto;
   windU.uOL.value.set(LC[0], LC[1], LC[2], N);
   simulate(dt); updateLight();
   windU.uCausP.value.set(...SP.causP);
-  windU.uUnder.value = camera.position.y < windU.uWaterY.value ? 1 : 0;
+  simClock += dt;
+  const under = camera.position.y < windU.uWaterY.value;
+  windU.uUnder.value = under ? 1 : 0;
+  if (under !== wasUnder) { // dive → bubble burst; surface → wet lens
+    wasUnder = under;
+    if (under) { diveT = simClock; const e = camera.matrixWorld.elements, bu = O.bubbles.material.uniforms; bu.uDivePos.value.copy(camera.position); bu.uDiveFwd.value.set(-e[8], 0, -e[10]).normalize(); bu.uDiveRight.value.set(e[0], 0, e[2]).normalize(); } else wetT = simClock;
+  }
+  { const bu = O.bubbles.material.uniforms; bu.uDiveAge.value = oceanOpt.bubbles ? simClock - diveT : 99; bu.uStreams.value = oceanOpt.bubbles ? 1 : 0; bu.uSpan.value = span; }
   O.snow.visible = oceanOpt.snow; O.snowM.uniforms.uCam.value.copy(camera.position);
   O.dome.position.copy(camera.position);
 });

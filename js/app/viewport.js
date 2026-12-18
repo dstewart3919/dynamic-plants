@@ -76,6 +76,7 @@ export function frame() {
   windU.uSunC.value.copy(sun.color).multiplyScalar(sun.intensity * 0.32);
   const tgt = touch.on && touch.over ? windState.push : 0;
   windU.uTouchStr.value += (tgt - windU.uTouchStr.value) * Math.min(1, dt * (tgt > windU.uTouchStr.value ? 10 : 3)); // quick push, springy recovery
-  renderer.render(scene, camera);
+  if (renderOverride.fn) renderOverride.fn(); else renderer.render(scene, camera);
 }
+export const renderOverride = { fn: null }; // v19: the ocean renders through its waterline post pass
 export const startLoop = () => renderer.setAnimationLoop(frame);

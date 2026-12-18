@@ -15,7 +15,9 @@ export function renderPanel() {
   const tab = TABS[state.tab];
   const p = $('#panel'); p.innerHTML = '';
   { const B = builder(p); tab.panel(B); spriteSection(B); }
-  setUnderwaterLook(!!tab.underwater); setOcean(!!tab.underwater);
+  // order matters: the ocean holds whatever fog is current while it is on, so it must let go before the underwater
+  // look restores the studio fog (else the underwater fog came back on the other tabs: the blue tint bug, v19)
+  if (tab.underwater) { setUnderwaterLook(true); setOcean(true); } else { setOcean(false); setUnderwaterLook(false); }
   for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('on', b.dataset.tab === state.tab);
 }
 

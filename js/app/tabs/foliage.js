@@ -7,13 +7,16 @@ import { setAsset, frameAsset } from '../view.js';
 import { bakeImpostor, bakeOctaImpostor } from '../bake.js';
 const impostorOf = (p, parts) => (p.impostorType === 'octa' ? bakeOctaImpostor(parts) : bakeImpostor(parts));
 import { renderPanel, windSection, regenIfStale, refill } from '../panels.js';
-import { growTree, trellisMesh, meshTree, generateWallIvy, wallMesh, TREE_PRESETS as CORE_TREES, BUSH_PRESETS as CORE_BUSHES } from '../../core/tree.js';
+import { WP_SHAPES } from '../../core/weberpenn.js';
+import { LEAF_SHAPES } from '../../core/procleaf.js';
+import { genomeToParams, randomGenome, GENES } from '../../core/genome.js';
+import { WP_PRESET_NAMES, ageParams, propNodes, layDown, flatShade, growTree, trellisMesh, meshTree, generateWallIvy, wallMesh, TREE_PRESETS as CORE_TREES, BUSH_PRESETS as CORE_BUSHES } from '../../core/tree.js';
 import { puffFromPoints, cardCenters } from '../../core/puff.js';
 import { clusterCards, buildClumps } from '../../core/clumps.js';
 import { paintAnime } from '../../core/anime.js';
 import { generatePalm, PALM_PRESETS } from '../../core/palm.js';
 import { buildSucculent, SUCCULENT_PRESETS } from '../../core/succulent.js';
-import { leafAtlasCanvas, leafMapsFrom, barkMaps, barkMapsFull, BARK_STYLES, BARK_DEPTH } from '../../textures.js';
+import { leafAtlasCanvas, leafMapsFrom, barkMaps, barkMapsFull, BARK_STYLES, BARK_LABELS, BARK_DEPTH } from '../../textures.js';
 
 // palms + saguaro join the Trees list; the other succulents join Bushes
 const DESERT_BUSHES = ['Barrel cactus', 'Agave', 'Prickly pear'];
@@ -22,11 +25,11 @@ const BUSH_PRESETS = [...CORE_BUSHES, ...DESERT_BUSHES.filter((k) => !CORE_BUSHE
 
 // panel-only settings (not part of a preset) per tab; a preset's own values win where it sets them
 const FOL_UI = {
-  trees: { season: 'summer', leafTrans: 0.5, barkHue: 28, flowerHue: 330, impostor: true, canopy: 'cards', puffLod: true, puffTris: 600, puffSize: 1, puffLump: 0.18, fillerShrink: 0.8, barkRelief: 1, crownShade: 1, impostorType: 'cards', clumpSize: 0, clumpFringe: 1, clumpSquash: 1, clumpLump: 0.22, animeShadow: 38, animeLight: 16, animeSat: 0.55, animeLift: 1, grove: { on: false, count: 9, variants: 4, spacing: 0.9, sizeVar: 0.2 } },
-  bushes: { season: 'summer', leafTrans: 0.5, barkHue: 28, flowerHue: 330, impostor: true, canopy: 'cards', puffLod: true, puffTris: 400, puffSize: 1, puffLump: 0.18, fillerShrink: 0.8, barkRelief: 1, crownShade: 1, impostorType: 'cards', clumpSize: 0, clumpFringe: 1, clumpSquash: 1, clumpLump: 0.22, animeShadow: 38, animeLight: 16, animeSat: 0.55, animeLift: 1, grove: { on: false, count: 9, variants: 4, spacing: 0.9, sizeVar: 0.2 } },
+  trees: { seasonT: 2, age: 1, flatShade: false, prop: 'tree', cutHeight: 0.6, logLength: 4, leafTrans: 0.5, barkHue: 28, flowerHue: 330, impostor: true, canopy: 'cards', puffLod: true, puffTris: 600, puffSize: 1, puffLump: 0.18, fillerShrink: 0.8, barkRelief: 1, crownShade: 1, impostorType: 'cards', clumpSize: 0, clumpFringe: 1, clumpSquash: 1, clumpLump: 0.22, animeShadow: 38, animeLight: 16, animeSat: 0.55, animeLift: 1, grove: { on: false, count: 9, variants: 4, spacing: 0.9, sizeVar: 0.2 } },
+  bushes: { seasonT: 2, age: 1, flatShade: false, prop: 'tree', cutHeight: 0.4, logLength: 1.5, leafTrans: 0.5, barkHue: 28, flowerHue: 330, impostor: true, canopy: 'cards', puffLod: true, puffTris: 400, puffSize: 1, puffLump: 0.18, fillerShrink: 0.8, barkRelief: 1, crownShade: 1, impostorType: 'cards', clumpSize: 0, clumpFringe: 1, clumpSquash: 1, clumpLump: 0.22, animeShadow: 38, animeLight: 16, animeSat: 0.55, animeLift: 1, grove: { on: false, count: 9, variants: 4, spacing: 0.9, sizeVar: 0.2 } },
 };
 // ui: the user's current panel-only settings, kept across preset switches
-const folParams = (tab, name, ui = {}) => ({ preset: name, ...FOL_UI[tab], ...ui, ...structuredClone(TREE_PRESETS[name]) });
+const folParams = (tab, name, ui = {}) => ({ preset: name, trunkScale: 1, branchScale: 1, rootSplits: 0.6, weldLimbs: true, ...FOL_UI[tab], ...ui, ...structuredClone(TREE_PRESETS[name]) });
 const FOL = { trees: folParams('trees', 'Broadleaf (oak)'), bushes: folParams('bushes', 'Rounded shrub') };
 let treeP = FOL.trees;
 const folKind = () => (state.tab === 'bushes' ? 'bush' : 'tree');
@@ -142,13 +145,28 @@ function makePuff(leaves, p, H, mats, { filler = false, scale = 1 } = {}) {
 }
 
 const EVERGREEN = new Set(['needle', 'holly', 'small', 'sage', 'palm']);
+// v19: the season is a slider 0–4 (0 winter → 1 spring → 2 summer → 3 autumn → 4 winter), after AMD's season blend:
+// leaves grow in over spring and drop through autumn (fewer, smaller), blossom peaks in spring, autumn colour blends
+// in, snow at the ends; `seasonOffset` shifts a species (early or late). Old 'season' names map to whole numbers.
+const SEASON_T = { winter: 0, spring: 1, summer: 2, autumn: 3 };
+const sm = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 function seasonize(raw) {
-  const sn = raw.season || 'summer', p = structuredClone(raw), atlas = {};
+  const p = structuredClone(raw), atlas = {};
   const ever = EVERGREEN.has(raw.leafStyle) || raw.mode === 'succ';
-  if (sn === 'spring' && !ever) { p.leafHue = raw.leafHue + 8; if (!['flowering', 'hydrangea', 'holly', 'berry'].includes(raw.leafStyle)) atlas.blossom = true; p.flowerRatio = Math.max(raw.flowerRatio || 0, 0.32); }
-  if (sn === 'autumn' && !ever) { p.leafHue = 30; atlas.hueOffsets = [0, 16, -22, 36]; p.leafDensity = raw.leafDensity * 0.8; p.leafTintVar = Math.max(0.6, raw.leafTintVar || 0); p.flowerRatio = 0; }
-  if (sn === 'winter') { if (!ever) p.leaves = false; p.flowerRatio = 0; }
-  return { p, atlas, snow: sn === 'winter' ? 1 : 0, season: sn };
+  const t = ((((raw.seasonT ?? SEASON_T[raw.season] ?? 2) + (raw.seasonOffset ?? 0)) % 4) + 4) % 4;
+  const grow = sm(0.3, 1.25, t) * (1 - sm(3.0, 3.75, t)), blossom = sm(0.45, 0.9, t) * (1 - sm(1.3, 1.85, t)), fall = sm(2.35, 3.1, t) * (1 - sm(3.85, 4, t));
+  const snow = Math.max(1 - sm(0.12, 0.45, t), sm(3.7, 3.95, t));
+  if (!ever) {
+    if (grow < 0.06) p.leaves = false;
+    else if (grow < 0.999) { p.leafDensity = raw.leafDensity * grow; p.leafSize = raw.leafSize * (0.7 + 0.3 * grow); if (p.leafCards) p.leafCards = Math.round(raw.leafCards * grow); }
+    const spr = sm(0.3, 1, t) * (1 - sm(1.2, 2, t));
+    p.leafHue = Math.round(raw.leafHue + 8 * spr + (30 - raw.leafHue - 8 * spr) * fall);
+    if (blossom > 0.25) { if (!['flowering', 'hydrangea', 'holly', 'berry'].includes(raw.leafStyle)) atlas.blossom = true; p.flowerRatio = Math.max(raw.flowerRatio || 0, 0.4 * blossom); }
+    if (fall > 0.02) { atlas.hueOffsets = [0, 16, -22, 36].map((x) => Math.round(x * fall)); p.leafTintVar = Math.max(raw.leafTintVar || 0, 0.6 * fall); p.flowerRatio = (p.flowerRatio || 0) * (1 - fall); }
+  }
+  if (snow > 0.5) p.flowerRatio = 0;
+  const season = t < 0.5 || t >= 3.6 ? 'winter' : t < 1.5 ? 'spring' : t < 2.5 ? 'summer' : 'autumn';
+  return { p, atlas, snow: +snow.toFixed(2), season };
 }
 // the crown as one ellipsoid (leaf-card bounds) for SmartCore's crown self-shade; density by kind (SmartTrees:
 // broadleaf 0.36, spruce 0.55, bush 0.9 of the light stopped per metre) × the panel's "Crown self-shade"
@@ -182,12 +200,21 @@ function buildFoliage(raw, kind) {
 }
 const mulberry = (s) => () => { s |= 0; s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 function buildOne(raw, kind) {
-  const { p, atlas, snow, season } = seasonize(raw);
+  if (raw.genome) Object.assign(raw, genomeToParams(raw.genome)); // v19 tree genome (Infinigen): genes → params
+  const sz = seasonize(raw), { atlas, snow, season } = sz;
+  let p = ageParams(sz.p);
+  if (p.flatShade) { p.radialSegs = Math.min(p.radialSegs ?? 10, 6); if (p.trunk?.form && p.trunk.form !== 'none') p.trunk = { ...p.trunk, segs: Math.min(p.trunk.segs ?? 30, 12) }; } // low-poly look: fewer sides too
   setLook({ snow, trans: raw.leafTrans ?? 0.5 });
   if (p.mode === 'succ') return succulentAsset(p, season, kind);
   if (p.mode === 'wall') return wallIvyAsset(p, season, kind);
+  if (p.prop === 'stump' || p.prop === 'log') return propAsset(p, kind);
   const palm = p.mode === 'palm';
   const nodes = palm ? null : growTree(p);
+  if (p.mode === 'wp' && nodes?.wpLeaf) { // W&P: card size and sprig count come from the leaf budget (core/weberpenn.js)
+    const L = nodes.wpLeaf; p.leafSize = L.size; p.leafAspect = L.aspect;
+    if (L.sprig && p.sprigShape && !p.branch?.on) p.sprig = { n: L.sprig, shape: p.sprigShape, len: p.sprigShape === 'needle' ? 0.2 : 0.3, spread: 50 };
+  }
+  if (p.leafStyle === 'proc' || p.sprigShape === 'proc' || p.sprig?.shape === 'proc') atlas.leafShape = p.leafShape || LEAF_SHAPES[p.leafShapeName] || LEAF_SHAPES.ovate; // v19 procedural leaf
   if (p.branch?.on) { atlas.branch = { leaves: p.branch.leaves, twigs: p.branch.twigs }; atlas.res = 2; } // leafy branch cards (1024² atlas)
   else if (p.sprig?.n > 0) atlas.sprig = p.sprig; // Arbor-style sprig cards
   const mats = treeMaterials(p, atlas);
@@ -210,8 +237,9 @@ function buildOne(raw, kind) {
   const tr = p.trellis?.on && p.trellis.show !== false ? p.trellis : null;
   if (tr && !treeMats.trellis) { treeMats.trellis = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 }); treeMats.trellis.name = 'trellis'; }
   const withTr = (parts, lod) => (tr ? [...parts, { name: 'trellis', geom: trellisMesh(tr, lod), materials: treeMats.trellis, role: 'bark', uvMode: 'none' }] : parts);
-  const lod0 = withTr(treeParts(m0, mats, canopy, canopy === 'puff' ? puffFor(false, 1) : null, p.barkInside, c0), 0);
-  const lodParts = (i) => withTr(lodParts0(i), i);
+  const flat = (parts) => (p.flatShade ? parts.map((q) => (q.role === 'bark' || q.role === 'puff' ? { ...q, geom: flatShade(q.geom) } : q)) : parts); // v19 low-poly look
+  const lod0 = flat(withTr(treeParts(m0, mats, canopy, canopy === 'puff' ? puffFor(false, 1) : null, p.barkInside, c0), 0));
+  const lodParts = (i) => (p.impostor && i === 3 ? lodParts0(i) : flat(withTr(lodParts0(i), i)));
   const lodParts0 = (i) => {
     if (p.impostor && i === 3) return impostorOf(p, lod0.filter((q) => q.name !== 'trellis'));
     const m = grow(Math.min(3, i));
@@ -220,12 +248,55 @@ function buildOne(raw, kind) {
     if (p.puffLod && i >= 2) return treeParts(m, mats, 'puff', puffFor(false, 0.5), p.barkInside);
     return treeParts(m, mats, canopy, null, p.barkInside);
   };
+  // v19 shadow proxy: lowest real bark LOD + one puffed canopy of ~300 triangles (or the clump shells), shadows only
+  const shadowProxy = () => {
+    const m = grow(3), parts = [{ name: 'bark', geom: m.bark, materials: mats.bark }]; // coarsest wood (LOD3 rules)
+    if (clumpy) { const c = clumpsAt(2); if (c?.g.shell) parts.push({ name: 'canopy', geom: c.g.shell, materials: mats.puff }); }
+    else if (m0.leaves.index.length) { const pg = makePuff(m0.leaves, { ...p, puffTris: 240, puffSize: 0.9 }, m0.height, mats); if (pg) parts.push({ name: 'canopy', geom: pg, materials: mats.puff }); }
+    return parts;
+  };
   return {
     name: slug(p.preset), kind, lods: [lod0], crown, // crown: SmartCore self-shade ellipsoid (exported in manifest.json)
-    info: { generator: palm ? 'palm (trunk + fronds)' : p.mode === 'ls' ? 'L-system' : p.mode === 'rec' ? `recursive branching (EZ-Tree model)${p.trunk?.form && p.trunk.form !== 'none' ? ` + ${p.trunk.form} trunk` : ''}` : p.mode === 'whorl' ? 'whorled spruce (SmartCore model)' : 'space colonization', trellis: tr || undefined, season, params: p, stats: m0.stats },
+    skeleton: palm ? null : m0.skeleton, pivots: palm ? null : m0.pivots, leaves0: m0.leaves, seed: p.seed, shadowProxy: palm ? null : shadowProxy,
+    info: { generator: palm ? 'palm (trunk + fronds)' : p.mode === 'ls' ? 'L-system' : p.mode === 'rec' ? `recursive branching (EZ-Tree model)${p.trunk?.form && p.trunk.form !== 'none' ? ` + ${p.trunk.form} trunk` : ''}` : p.mode === 'whorl' ? 'whorled spruce (SmartCore model)' : p.mode === 'wp' ? `Weber & Penn (1995), ${nodes.wpLeaf.cards} leaf-card budget, side-branch detail ${nodes.wpLeaf.detail}` : 'space colonization', trellis: tr || undefined, season, params: p, stats: m0.stats },
     makeLod: lodParts,
     optLog: `${clumpy ? `${canopy === 'anime' ? 'anime' : 'clumped'} canopy (${cl.clumps.length} clumps) · ` : ''}${season !== 'summer' ? season + ' · ' : ''}${p.barkInside ? 'inside-out bark · ' : ''}LODs regenerate from the growth graph${p.puffLod && canopy === 'cards' ? '; LOD2 = puffed canopy' : ''}${p.impostor ? (p.impostorType === 'octa' ? '; last LOD = octahedral impostor (64 views)' : '; last LOD = 4-card impostor') : ''}${snow ? '; snow = shader effect (up-facing normals)' : ''}`,
     statsLine: palm ? `${m0.stats.nodes} fronds · ${m0.stats.leafCards} leaflets · ${m0.height.toFixed(1)} m tall` : `${m0.stats.nodes} nodes · ${m0.stats.chains} branches · ${c0 ? `${c0.g.stats.clumps} clumps (${c0.g.stats.fringeCards} fringe cards)` : `${m0.stats.leafCards} leaf cards`} · ${m0.height.toFixed(1)} m tall`,
+  };
+}
+// v19 props: a stump or a fallen log from any tree preset (trunk only, sawn faces with growth rings, rigid)
+let cutMat = null;
+function cutMaterial() {
+  if (cutMat) return cutMat;
+  const W = 256, c = document.createElement('canvas'); c.width = c.height = W; const g = c.getContext('2d');
+  g.fillStyle = '#5a3d22'; g.fillRect(0, 0, W, W);
+  for (let r = 120; r > 2; r -= 2 + (r % 7) * 0.6) { const k = 0.82 + 0.18 * Math.sin(r * 1.7); g.strokeStyle = `rgb(${Math.round(196 * k)},${Math.round(160 * k)},${Math.round(112 * k)})`; g.lineWidth = 1.4; g.beginPath(); for (let a = 0; a <= 64; a++) { const th = (a / 64) * Math.PI * 2, rr = r * (1 + 0.03 * Math.sin(th * 3 + r * 0.1)); a ? g.lineTo(128 + Math.cos(th) * rr, 128 + Math.sin(th) * rr) : g.moveTo(128 + Math.cos(th) * rr, 128 + Math.sin(th) * rr); } g.stroke(); }
+  g.strokeStyle = 'rgba(40,25,12,.7)'; g.lineWidth = 2; for (let k = 0; k < 5; k++) { const th = k * 1.37 + 0.4; g.beginPath(); g.moveTo(128 + Math.cos(th) * 20, 128 + Math.sin(th) * 20); g.lineTo(128 + Math.cos(th + 0.05) * 110, 128 + Math.sin(th + 0.05) * 110); g.stroke(); }
+  const rim = g.createRadialGradient(128, 128, 110, 128, 128, 128); rim.addColorStop(0, 'rgba(60,40,20,0)'); rim.addColorStop(1, 'rgba(50,32,18,1)'); g.fillStyle = rim; g.fillRect(0, 0, W, W);
+  cutMat = windify(new THREE.MeshStandardMaterial({ map: texFrom(c), vertexColors: true, roughness: 0.9 })); cutMat.name = 'cut_face';
+  return cutMat;
+}
+function propAsset(p, kind) {
+  const mats = treeMaterials(p, {}), base = growTree({ ...p, prop: null }), nodes = propNodes(base, p), log = p.prop === 'log';
+  const q = { ...p, leaves: false, deadwood: 0, ivy: { on: false }, thickness: 1, flatCut: log ? 'both' : 'top', roots: log ? 0 : p.roots, simplify: 2 };
+  const R0 = nodes[0].r * (p.trunk?.form && p.trunk.form !== 'none' ? 1.6 : 1);
+  const mk = (lod) => {
+    const m = meshTree(nodes, q, lod), rigid = (g) => ({ ...g, wind: new Float32Array(g.position.length / 3 * 4) });
+    let bark = rigid(m.bark), cut = m.cut ? rigid(m.cut) : null;
+    if (log) { bark = layDown(bark, R0); if (cut) cut = layDown(cut, R0); }
+    const parts = [{ name: 'bark', geom: p.flatShade ? flatShade(bark) : bark, materials: mats.bark, role: 'bark', uvMode: 'none' }];
+    if (cut) parts.push({ name: 'cut', geom: cut, materials: cutMaterial(), role: 'bark', uvMode: 'none' });
+    return { parts, m };
+  };
+  const l0 = mk(0);
+  setCrown(null);
+  return {
+    name: slug(`${p.preset} ${p.prop}`), kind, lods: [l0.parts], seed: p.seed,
+    skeleton: log ? null : l0.m.skeleton,
+    info: { generator: `${p.prop} from ${p.preset} (v19)`, params: p, stats: l0.m.stats },
+    makeLod: (i) => mk(Math.min(3, i)).parts,
+    optLog: `${p.prop}: the preset's trunk${log ? ' with broken limb stubs, sawn at both ends, laid on the ground' : ` sawn at ${(p.cutHeight ?? 0.6).toFixed(2)} m`}; sawn faces show growth rings (material cut_face); rigid (no wind)`,
+    statsLine: `${p.prop} · ${l0.m.stats.chains} pieces · ${(log ? Math.min(base.reduce((m, n) => Math.max(m, n.pos[1]), 0) * 0.8, p.logLength ?? 4) : (p.cutHeight ?? 0.6)).toFixed(2)} m`,
   };
 }
 const regenTree = debounce(() => busy('Growing tree…', () => {
@@ -274,11 +345,16 @@ function panelFoliage(B) {
       refill(treeP, folParams(state.tab, sel.value, ui)); state.autoFrameKind = null; renderPanel(); re();
     } });
     const grp = (label, names) => el('optgroup', { label }, names.map((n) => el('option', { value: n, selected: n === treeP.preset }, n)));
-    sel.append(state.tab === 'bushes' ? grp('Bushes', BUSH_PRESETS) : grp('Trees', TREE_NAMES));
+    if (state.tab === 'bushes') sel.append(grp('Bushes', BUSH_PRESETS)); else sel.append(grp('Trees', TREE_NAMES.filter((n) => !WP_PRESET_NAMES.includes(n))), grp('Weber & Penn species (1995 paper)', WP_PRESET_NAMES));
     B.row(el('label', {}, 'Preset'), sel);
   }
   B.row(el('span', { class: 'note', id: 'treeStats' }, ''));
-  B.buttons(['🎲 New seed', () => { treeP.seed = (Math.random() * 1e6) | 0; re(); }], ['Frame', () => frameAsset()]);
+  B.buttons(['🎲 New seed', () => { treeP.seed = (Math.random() * 1e6) | 0; re(); }], ...(state.tab === 'trees' ? [['🌳 Random tree', () => { const { g, style } = randomGenome((Math.random() * 1e6) | 0); refill(treeP, { ...folParams('trees', 'Broadleaf (oak)'), ...Object.fromEntries(Object.keys(FOL_UI.trees).map((k) => [k, treeP[k]])), ...style, leafStyle: 'proc', leafShape: structuredClone(LEAF_SHAPES[style.leafShapeName]), preset: 'Random tree', genome: g, impostor: treeP.impostor, branch: { on: false }, sprig: { n: 0 }, trunk: { form: 'none' }, ivy: { on: false } }); renderPanel(); re(); }]] : []), ['Frame', () => frameAsset()]);
+  if (treeP.genome) { // v19 Infinigen-style genome: a handful of plain genes drive the recursive generator
+    const G = B.section('Tree genome (simple)');
+    for (const [k, label, lo, hi, st] of GENES) G.slider(label, treeP.genome, k, lo, hi, st, re);
+    G.note('A random tree is a genome of about fifteen plain numbers (after Infinigen\'s tree genome) that always maps to a sensible tree. Tweak a gene, or press <b>Random tree</b> again. The detailed sections below follow the genome; changing a gene overwrites them.');
+  }
   if (treeP.mode === 'sc') {
     const S = B.section('Space colonization');
     S.slider('Seed', treeP, 'seed', 1, 999, 1, re);
@@ -287,7 +363,6 @@ function panelFoliage(B) {
     S.slider('Crown radius', treeP, 'crownRadius', 0.3, 8, 0.1, re);
     S.slider('Crown height', treeP, 'crownHeight', 0.3, 12, 0.1, re);
     S.slider('Hollow core', treeP, 'hollow', 0, 0.9, 0.01, re);
-    S.slider('Trunk height', treeP, 'trunkHeight', 0, state.tab === 'bushes' ? 0.8 : 8, state.tab === 'bushes' ? 0.01 : 0.05, re);
     S.slider('Influence dist', treeP, 'influence', 0.3, 4, 0.05, re);
     S.slider('Kill dist', treeP, 'kill', 0.05, 1.5, 0.01, re);
     S.slider('Segment length', treeP, 'step', 0.04, 0.6, 0.01, re);
@@ -306,7 +381,7 @@ function panelFoliage(B) {
     S.slider('Levels', treeP, 'levels', 0, 4, 1, () => { renderPanel(); re(); });
     const names = ['Trunk', 'Level 1', 'Level 2', 'Level 3', 'Level 4'];
     for (let l = 0; l <= Math.min(3, treeP.levels); l++) {
-      S.slider(`${names[l]} length (m)`, treeP.lengths, l, 0.05, 14, 0.05, re);
+      if (l > 0) S.slider(`${names[l]} length (m)`, treeP.lengths, l, 0.05, 14, 0.05, re); // the trunk's is in Wood (with the other trunk controls)
       if (l >= 1) { S.slider(`${names[l]} angle°`, treeP.angles, l, 0, 130, 1, re); S.slider(`${names[l]} start (0–1)`, treeP.starts, l, 0, 0.95, 0.01, re); }
       if (l < Math.min(3, treeP.levels)) S.slider(`${names[l]} → children`, treeP.children, l, 0, 60, 1, re);
       S.slider(`${names[l]} gnarl`, treeP.gnarls, l, 0, 0.4, 0.005, re);
@@ -332,6 +407,32 @@ function panelFoliage(B) {
       T.slider('Flatten into plane', treeP.trellis, 'flatten', 0, 1, 0.01, re);
       T.note('Branches within reach steer toward the nearest trellis bar (EZ-Tree); <b>flatten</b> also trains shoots into the trellis plane for a true espalier. The lattice exports as its own <code>trellis</code> node.');
     }
+  } else if (treeP.mode === 'wp') {
+    const S = B.section('Weber & Penn (1995)'), w = treeP.wp;
+    S.slider('Seed', treeP, 'seed', 1, 999, 1, re);
+    S.slider('Height × (species scale)', treeP, 'wpScale', 0.3, 2, 0.01, re);
+    S.select('Crown shape', w, 'shape', WP_SHAPES.map((n, i) => [i, n]), () => { w.shape = +w.shape; re(); });
+    S.slider('Levels', w, 'levels', 1, 4, 1, () => { renderPanel(); re(); });
+    S.slider('Trunk ratio (radius / length)', w, 'ratio', 0.002, 0.06, 0.001, re);
+    S.slider('Ratio power (child radius)', w, 'ratioPower', 0.5, 3, 0.05, re);
+    S.slider('Flare', w, 'flare', 0, 2, 0.01, re);
+    S.slider('Base splits (forks at the foot)', w, 'baseSplits', 0, 4, 1, re);
+    for (let l = 0; l < Math.min(4, w.levels); l++) {
+      const nm = l === 0 ? 'Trunk' : `Level ${l}`;
+      if (l > 0) { S.slider(`${nm}: branches`, w.branches, l, 0, 150, 1, re); S.slider(`${nm}: length`, w.length, l, 0, 2, 0.01, re); S.slider(`${nm}: down angle°`, w.downAngle, l, -90, 140, 1, re); S.slider(`${nm}: rotate°`, w.rotate, l, -180, 360, 1, re); }
+      S.slider(`${nm}: curve°`, w.curve, l, -180, 180, 1, re); S.slider(`${nm}: curve back°`, w.curveBack, l, -180, 180, 1, re); S.slider(`${nm}: curve random° (− = helix)`, w.curveV, l, -90, 300, 1, re);
+      S.slider(`${nm}: splits per segment`, w.segSplits, l, 0, 2, 0.01, re); S.slider(`${nm}: split angle°`, w.splitAngle, l, 0, 90, 1, re);
+      S.slider(`${nm}: taper (1 cone · 2 round tip · 3 swollen)`, w.taper, l, 0, 3, 0.01, re);
+    }
+    S.slider('Prune to envelope', w, 'pruneRatio', 0, 1, 0.01, re);
+    if (w.pruneRatio > 0) { S.slider('Envelope width', w, 'pruneWidth', 0.05, 1.5, 0.01, re); S.slider('Envelope peak', w, 'pruneWidthPeak', 0.05, 0.95, 0.01, re); }
+    const Pf = B.section('W&P performance');
+    Pf.slider('Leaf cards (budget)', treeP, 'leafCards', 200, 6000, 50, re);
+    Pf.slider('Node budget', treeP, 'wpMaxNodes', 1000, 12000, 100, re);
+    Pf.slider('Side-branch detail', treeP, 'wpDetail', 0.1, 1, 0.01, re);
+    Pf.slider('Hide twigs thinner than (× twig radius)', treeP, 'cullTwigs', 0, 5, 0.1, re);
+    Pf.slider('Leaf size ×', treeP, 'wpLeafScale', 0.3, 3, 0.01, re);
+    Pf.note('The paper\'s trees want tens of thousands of leaves and twigs. Here leaves come from a card budget: when a species wants more, each card becomes a sprig of several leaves; side branches below level 1 thin out until the node budget fits, and twigs hidden in the sprigs are not meshed.');
   } else if (treeP.mode === 'whorl') {
     const Wh = B.section('Whorled spruce (SmartCore)');
     Wh.slider('Height (m)', treeP, 'height', 3, 30, 0.5, re);
@@ -411,11 +512,18 @@ function panelFoliage(B) {
   }
   if (treeP.mode !== 'succ' && treeP.mode !== 'palm' && treeP.mode !== 'wall') {
   const W = B.section('Wood');
+  // trunk height lives with the other trunk controls (v19.5): what it sets depends on the growth model
+  if (treeP.mode === 'sc') W.slider('Trunk height (m)', treeP, 'trunkHeight', 0, state.tab === 'bushes' ? 0.8 : 8, state.tab === 'bushes' ? 0.01 : 0.05, re);
+  else if (treeP.mode === 'rec') W.slider('Trunk height (m)', treeP.lengths, 0, 0.05, 30, 0.05, re);
+  else if (treeP.mode === 'wp') W.slider('Bare trunk (share of height)', treeP.wp.baseSize, 0, 0, 0.95, 0.01, re);
+  W.slider('Trunk thickness ×', treeP, 'trunkScale', 0.3, 3, 0.01, re);
+  W.slider('Branch thickness ×', treeP, 'branchScale', 0.3, 3, 0.01, re);
   W.slider('Twig radius', treeP, 'twigRadius', 0.002, 0.05, 0.001, re);
   W.slider('Pipe exponent', treeP, 'pipeExp', 1.6, 3.2, 0.05, re);
   W.slider('Thickness', treeP, 'thickness', 0.3, 2.5, 0.05, re);
   W.slider('Root flare', treeP, 'flare', 0, 2, 0.05, re);
   W.slider('Radial segments', treeP, 'radialSegs', 3, 24, 1, re);
+  W.check('Join limbs into the parent', treeP, 'weldLimbs', re);
   treeP.trunk ??= { form: 'none' };
   W.select('Thick trunk', treeP.trunk, 'form', [['none', 'Off (grown thickness)'], ['oak', 'Ancient (flared roots, burls)'], ['baobab', 'Bottle (baobab)'], ['buttress', 'Buttress fins (rainforest)'], ['gnarled', 'Gnarled / twisted']], () => { const d = { oak: { radius: 0.8, flare: 0.9, lobes: 6, depth: 0.6, lobeH: 1.5, lumps: 0.09, limb: 2.4, limbFrac: 0.3 }, baobab: { radius: 1.45, flare: 0.25, lumps: 0.05, limb: 2.8, limbFrac: 0.3 }, buttress: { radius: 0.95, flare: 0.3, lobes: 7, depth: 2.6, lobeH: 5, lumps: 0.03, limb: 2, limbFrac: 0.25 }, gnarled: { radius: 0.4, flare: 0.6, lobes: 4, depth: 0.6, twist: 1.1, lumps: 0.12, limb: 1.9, limbFrac: 0.3 } }[treeP.trunk.form]; if (d) Object.assign(treeP.trunk, { ...d, form: treeP.trunk.form }); renderPanel(); re(); });
   if (treeP.trunk.form && treeP.trunk.form !== 'none') {
@@ -431,7 +539,11 @@ function panelFoliage(B) {
     W.slider('Limbs start at (× trunk)', tk, 'limbFrac', 0, 0.6, 0.01, re);
     W.note('Thick trunks set the trunk radius instead of growing it: a profile up the trunk (flared foot, bottle swell, taper) × a cross-section shape (root buttresses or plank fins, twisting lobes, burls). Main limbs thicken toward the trunk. Raise <b>Bark tile (m)</b> on big trunks.');
   }
-  W.slider('Bark tile (m)', treeP, 'barkTexWorld', 0.2, 4, 0.05, re);
+  W.slider('Bark tile (m)', treeP, 'barkTexWorld', 0.2, 8, 0.05, re);
+  W.select('Make a prop', treeP, 'prop', [['tree', 'The tree'], ['stump', 'Stump (sawn)'], ['log', 'Fallen log']], () => { state.autoFrameKind = null; renderPanel(); re(); });
+  if (treeP.prop === 'stump') W.slider('Cut height (m)', treeP, 'cutHeight', 0.1, 2, 0.01, re);
+  if (treeP.prop === 'log') W.slider('Log length (m)', treeP, 'logLength', 0.5, 12, 0.05, re);
+  if ((treeP.roots ?? 0) > 0) W.slider('Root splits', treeP, 'rootSplits', 0, 2, 0.01, re);
   W.slider('Limb collars', treeP, 'collar', 0, 1.5, 0.01, re);
   W.slider('Dead branches (broken stubs)', treeP, 'deadwood', 0, 0.8, 0.01, re);
   W.slider('Surface roots', treeP, 'roots', 0, 14, 1, re);
@@ -442,19 +554,29 @@ function panelFoliage(B) {
   Iv.check('Ivy climbs the trunk', treeP.ivy, 'on', () => { renderPanel(); re(); });
   if (treeP.ivy.on) { Iv.slider('Height (share of tree)', treeP.ivy, 'height', 0.05, 1, 0.01, re); Iv.slider('Vines', treeP.ivy, 'vines', 1, 16, 1, re); Iv.slider('Leaves per metre', treeP.ivy, 'density', 4, 60, 1, re); Iv.slider('Leaf size (m)', treeP.ivy, 'leafSize', 0.05, 0.4, 0.005, re); Iv.slider('Ivy hue', treeP.ivy, 'hue', 60, 160, 1, re); Iv.note('Vines walk over the trunk\'s own surface (they follow fins, lobes and hollows), drifting around it and branching; stems join the bark mesh, leaves export as the <code>ivy</code> part.'); }
   W.slider('Simplify°', treeP, 'simplify', 0, 20, 0.5, re);
-  W.select('Bark', treeP, 'barkStyle', BARK_STYLES, re);
+  W.select('Bark', treeP, 'barkStyle', BARK_STYLES.map((k) => [k, BARK_LABELS[k] || k]), re);
   W.slider('Bark hue', treeP, 'barkHue', 0, 60, 1, re);
   W.slider('Bark relief (parallax)', treeP, 'barkRelief', 0, 2.5, 0.05, () => setBarkRelief(treeP));
   W.check('Inside-out bark (stylized)', treeP, 'barkInside', re);
   const L = B.section('Leaf cards');
   L.check('Leaves', treeP, 'leaves', re);
-  L.select('Leaf style', treeP, 'leafStyle', ['broadleaf', 'maple', 'willow', 'needle', 'fern', 'small', 'flowering', 'holly', 'berry', 'hydrangea', 'sage', 'palm'], () => { renderPanel(); re(); });
+  L.select('Leaf style', treeP, 'leafStyle', ['proc', 'broadleaf', 'maple', 'willow', 'needle', 'fern', 'small', 'flowering', 'holly', 'berry', 'hydrangea', 'sage', 'palm'], () => { renderPanel(); re(); });
+  if (treeP.leafStyle === 'proc' || treeP.sprigShape === 'proc' || treeP.sprig?.shape === 'proc') { // v19 procedural leaf
+    treeP.leafShape ??= structuredClone(LEAF_SHAPES[treeP.leafShapeName] || LEAF_SHAPES.ovate);
+    const ls = treeP.leafShape;
+    L.select('Leaf shape', treeP, 'leafShapeName', Object.keys(LEAF_SHAPES), () => { treeP.leafShape = structuredClone(LEAF_SHAPES[treeP.leafShapeName]); renderPanel(); re(); });
+    L.select('Margin', ls, 'margin', ['entire', 'serrate', 'doubly', 'dentate', 'crenate', 'spiny', 'lobed'], () => { renderPanel(); re(); });
+    if (ls.margin === 'lobed') { L.slider('Lobes', ls, 'lobes', 1, 13, 1, re); L.slider('Lobe depth', ls, 'lobeDepth', 0, 0.7, 0.01, re); } else if (ls.margin !== 'entire') { L.slider('Teeth', ls, 'teeth', 3, 60, 1, re); L.slider('Tooth depth', ls, 'toothDepth', 0, 0.2, 0.005, re); }
+    L.slider('Width / length', ls, 'aspect', 0.1, 1.2, 0.01, re); L.slider('Pointed tip', ls, 'tip', 0, 1, 0.01, re); L.slider('Heart-shaped base', ls, 'base', 0, 1, 0.01, re);
+    L.slider('Roundness (superformula n1)', ls, 'n1', 0.8, 4, 0.05, re); L.slider('Vein density', ls, 'veins', 0, 1, 0.01, re); L.slider('Tip curl (painted)', ls, 'curl', 0, 1, 0.01, re);
+    L.note('Procedural leaf: a superformula outline bent into a blade, its margin cut into teeth or lobes, and veins grown inside by space colonisation (after Modular Tree\'s leaf generator). Drawn into the leaf atlas, so it works with single cards, sprigs and branch cards.');
+  }
   treeP.branch ??= { on: false, leaves: 40, twigs: 5 };
   L.check('Leafy branch cards (one card = a whole branch)', treeP.branch, 'on', () => { renderPanel(); re(); });
   if (treeP.branch.on) { L.slider('Branch: leaves per card', treeP.branch, 'leaves', 12, 80, 1, re); L.slider('Branch: side twigs', treeP.branch, 'twigs', 2, 9, 1, re); L.check('Cards at branch tips only', treeP, 'cardsAtTips', re); L.slider('Cards point outward', treeP, 'cardOut', 0, 1, 0.01, re); L.note('Each card is a painted branch of 20–80 leaves on a 1024² atlas, so a crown needs a fraction of the cards. Raise Card size and lower Density to match.'); }
   treeP.sprig ??= { n: 0, shape: 'ovate', len: 0.3, spread: 50 };
   L.slider('Sprig: leaves per card (0 = one leaf)', treeP.sprig, 'n', 0, 18, 1, () => { renderPanel(); re(); });
-  if (treeP.sprig.n > 0) { L.select('Sprig leaf shape', treeP.sprig, 'shape', ['ovate', 'elliptic', 'lance', 'round', 'bipinnate', 'needle'], re); L.slider('Sprig leaf length', treeP.sprig, 'len', 0.06, 0.45, 0.01, re); L.check('Opposite leaves', treeP.sprig, 'opposite', re); L.note('Sprig cards (Arbor): each card is a twig carrying many leaves, so far fewer cards read as a dense bush — lower Density when you raise this.'); }
+  if (treeP.sprig.n > 0) { L.select('Sprig leaf shape', treeP.sprig, 'shape', ['proc', 'ovate', 'elliptic', 'lance', 'round', 'bipinnate', 'needle'], re); L.slider('Sprig leaf length', treeP.sprig, 'len', 0.06, 0.45, 0.01, re); L.check('Opposite leaves', treeP.sprig, 'opposite', re); L.note('Sprig cards (Arbor): each card is a twig carrying many leaves, so far fewer cards read as a dense bush — lower Density when you raise this.'); }
   L.slider('Card size', treeP, 'leafSize', 0.05, 1.5, 0.01, re);
   L.slider('Fill between leaves', treeP, 'leafFill', 0, 1.5, 0.01, re);
   L.slider('Card width ratio', treeP, 'leafAspect', 0.2, 1.5, 0.01, re);
@@ -489,7 +611,10 @@ function panelFoliage(B) {
   }
   }
   const Sh = B.section('Shading & LOD');
-  Sh.select('Season', treeP, 'season', [['spring', 'Spring (blossom)'], ['summer', 'Summer'], ['autumn', 'Autumn'], ['winter', 'Winter (bare + snow)']], re);
+  treeP.seasonT ??= SEASON_T[treeP.season] ?? 2;
+  Sh.slider('Season (0 winter · 1 spring · 2 summer · 3 autumn · 4 winter)', treeP, 'seasonT', 0, 4, 0.05, re);
+  if (treeP.mode !== 'succ' && treeP.mode !== 'wall' && treeP.mode !== 'palm') Sh.slider('Age (sapling → mature)', treeP, 'age', 0.15, 1, 0.01, re);
+  Sh.check('Flat shading (low-poly / PSX look)', treeP, 'flatShade', re);
   Sh.slider('Baked AO', treeP, 'ao', 0, 1, 0.01, re);
   Sh.slider('Leaf translucency', treeP, 'leafTrans', 0, 1.5, 0.01, () => { windU.uTrans.value = treeP.leafTrans; });
   Sh.slider('Crown self-shade', treeP, 'crownShade', 0, 2.5, 0.05, () => { windU.uCrownK.value = crownK * treeP.crownShade; });

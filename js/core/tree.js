@@ -2,6 +2,10 @@
 // Wind data is baked per vertex as vec4 (see WIND_ENCODING).
 import { makeRng, shuffle, v3, Buf } from './rng.js';
 import { growIvy, ivyLeafQuads } from './ivy.js';
+import { growWeberPenn, WP_DEF } from './weberpenn.js';
+import { WP_SPECIES } from './wpspecies.js';
+import { LEAF_SHAPES } from './procleaf.js';
+import { tubeFrames, arcLen, planLimb, insertRings, tryWeld, bridgeWeld, smoothWelds } from './limbweld.js';
 
 export const WIND_ENCODING = {
   r: 'hierarchy level (0 trunk, 0.33 branch, 0.66 twig, 1.0 leaf card)',
@@ -183,6 +187,7 @@ export function growLSystem(p) {
 function computeRadii(nodes, p) {
   const r = new Float32Array(nodes.length);
   const e = p.pipeExp || 2.3;
+  if (nodes[0].r !== undefined) { for (let i = 0; i < nodes.length; i++) r[i] = Math.max(p.twigRadius * 0.5, nodes[i].r * (p.thickness ?? 1)); return r; } // explicit radii (Weber & Penn)
   for (let i = nodes.length - 1; i >= 0; i--) {
     const ch = nodes[i].children;
     if (!ch.length) r[i] = p.twigRadius;
@@ -206,6 +211,7 @@ function buildChains(nodes, r) {
       if (!ch.length) break;
       let main = ch[0];
       for (const c of ch) if (r[c] > r[main]) main = c;
+      if (nodes[n].sid !== undefined) for (const c of ch) if (nodes[c].sid === nodes[n].sid) { main = c; break; } // W&P: the stem itself continues
       for (const c of ch) if (c !== main) stack.push({ start: c, level: nodes[c].stem ? level : level + 1, parentNode: n });
       n = main;
     }
@@ -219,24 +225,13 @@ function buildChains(nodes, r) {
 function tubeMesh(out, pts, rad, segs, ringAttr, uRep, texWorld, shape = null) {
   const n = pts.length;
   if (n < 2) return;
-  const T = [];
-  for (let i = 0; i < n; i++) {
-    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)];
-    T.push(v3.norm(v3.sub(b, a)));
-  }
-  let N = v3.perp(T[0]);
+  const F = tubeFrames(pts);
   let vAcc = 0;
   const base = out.vcount, row = segs + 1;
   const P = [], D = [], V = [];
   for (let i = 0; i < n; i++) {
-    if (i > 0) {
-      const ax = v3.cross(T[i - 1], T[i]);
-      const l = v3.len(ax);
-      if (l > 1e-6) N = v3.rot(N, v3.mul(ax, 1 / l), Math.atan2(l, v3.dot(T[i - 1], T[i])));
-      N = v3.norm(v3.sub(N, v3.mul(T[i], v3.dot(N, T[i]))));
-      vAcc += v3.dist(pts[i], pts[i - 1]);
-    }
-    const B = v3.cross(T[i], N);
+    if (i > 0) vAcc += v3.dist(pts[i], pts[i - 1]);
+    const N = F.N[i], B = F.B[i];
     V.push(vAcc);
     for (let j = 0; j <= segs; j++) {
       const ang = (j / segs) * Math.PI * 2;
@@ -269,11 +264,14 @@ function tubeMesh(out, pts, rad, segs, ringAttr, uRep, texWorld, shape = null) {
   }
 }
 
-function newOut() { return { pos: new Buf(), nrm: new Buf(), uv: new Buf(), wind: new Buf(), idx: new Buf(Uint32Array), vcount: 0 }; }
+function newOut() { return { pos: new Buf(), nrm: new Buf(), uv: new Buf(), wind: new Buf(), idx: new Buf(Uint32Array), elem: new Buf(), vcount: 0 }; }
+// elem (v19): per-vertex branch element id (index into meshTree's `pivots`), for Pivot Painter-style wind export
+const fillElem = (o, id) => { while (o.elem.n < o.vcount) o.elem.push(id); };
 function finish(o, H) {
   const pos = o.pos.out(), wind = o.wind.out();
   for (let v = 0; v < o.vcount; v++) { const h = Math.max(0, pos[v * 3 + 1]) / H; wind[v * 4 + 3] = Math.min(1, h * h); }
-  return { position: pos, normal: o.nrm.out(), uv: o.uv.out(), wind, index: o.idx.out() };
+  fillElem(o, 0);
+  return { position: pos, normal: o.nrm.out(), uv: o.uv.out(), wind, index: o.idx.out(), elem: o.elem.out() };
 }
 
 /**
@@ -407,7 +405,7 @@ export function interpolateLeaves(L, amount, seed = 1) {
   for (let c = 0; c < nCards; c++) for (let v = 0; v < stride; v++) for (let q = 0; q < 3; q++) cen[c * 3 + q] += L.position[(c * stride + v) * 3 + q] / stride;
   const cell = 0.25, grid = new Map(), key = (x, y, z) => `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
   for (let c = 0; c < nCards; c++) { const k = key(cen[c * 3], cen[c * 3 + 1], cen[c * 3 + 2]); (grid.get(k) || grid.set(k, []).get(k)).push(c); }
-  const P = Array.from(L.position), N = Array.from(L.normal), U = Array.from(L.uv), W = Array.from(L.wind), Cc = Array.from(L.color), I = Array.from(L.index);
+  const P = Array.from(L.position), N = Array.from(L.normal), U = Array.from(L.uv), W = Array.from(L.wind), Cc = Array.from(L.color), I = Array.from(L.index), E = L.elem ? Array.from(L.elem) : null;
   for (let n = 0; n < add; n++) {
     const i = Math.floor(rng() * nCards), cx = cen[i * 3], cy = cen[i * 3 + 1], cz = cen[i * 3 + 2];
     let j = -1, bd = 1e9;
@@ -422,11 +420,12 @@ export function interpolateLeaves(L, amount, seed = 1) {
       U.push(U[(i * stride + v) * 2], U[(i * stride + v) * 2 + 1]);
       for (let q = 0; q < 4; q++) W.push(W[(i * stride + v) * 4 + q]);
       for (let q = 0; q < 3; q++) Cc.push(Cc[o + q] * 0.88); // interpolated leaves sit inside → a touch darker
+      if (E) E.push(E[i * stride + v]);
     }
     const first = Math.min(...Array.from({ length: ipc }, (_, k) => L.index[i * ipc + k]));
     for (let k = 0; k < ipc; k++) I.push(L.index[i * ipc + k] - first + base);
   }
-  return { ...L, position: new Float32Array(P), normal: new Float32Array(N), uv: new Float32Array(U), wind: new Float32Array(W), color: new Float32Array(Cc), index: new Uint32Array(I) };
+  return { ...L, position: new Float32Array(P), normal: new Float32Array(N), uv: new Float32Array(U), wind: new Float32Array(W), color: new Float32Array(Cc), index: new Uint32Array(I), ...(E ? { elem: new Float32Array(E) } : {}) };
 }
 const ss01 = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 // ---------- thick trunks (v16) ----------
@@ -489,7 +488,7 @@ export function meshTree(nodes, p, lod = 0) {
 
   const segMul = [1, 0.6, 0.4, 0.3][lod] ?? 0.3;
   const simp = ((p.simplify || 4) * ([1, 2.5, 5, 8][lod] ?? 8) * Math.PI) / 180;
-  const cullR = p.twigRadius * ([0, 1.25, 2.0, 3.0][lod] ?? 3.0) * (p.canopy === 'clumps' || p.canopy === 'anime' ? 3 : 1); // clumped canopies hide the fine twigs
+  const cullR = p.twigRadius * ([p.cullTwigs ?? 0, 1.25, 2.0, 3.0][lod] ?? 3.0) * (p.canopy === 'clumps' || p.canopy === 'anime' ? 3 : 1); // clumped canopies hide the fine twigs
   const tf = trunkForm(p.trunk, p.seed), finalR = new Float32Array(nodes.length);
   // v17: deadwood (dead limbs broken off part-way: no leaves, grey wood, nothing beyond the break), bark darkening
   // (hollows, dead wood) and the trunk's rings, kept for the ivy to climb on
@@ -505,7 +504,39 @@ export function meshTree(nodes, p, lod = 0) {
   let tris = 0, chainCount = 0;
   // chains are produced parent-first (stack pop order guarantees parent node info exists before child chain)
   chains.sort((a, b) => a.level - b.level);
-  for (const ch of chains) {
+  // v19: every chain is a wind element (Pivot Painter): pivot = where it leaves its parent, x = toward its tip,
+  // extent = its length, parent = the chain it grows from. Ids are fixed by the full chain list, so all LODs agree.
+  const nodeChain = new Int32Array(nodes.length).fill(-1);
+  chains.forEach((c, ci) => { for (const n of c.nodes) nodeChain[n] = ci; });
+  const pivots = chains.map((c, ci) => {
+    const ids = c.parentNode >= 0 ? [c.parentNode, ...c.nodes] : c.nodes, a = nodes[ids[0]].pos, b = nodes[ids[ids.length - 1]].pos;
+    let ext = 0; for (let i = 1; i < ids.length; i++) ext += v3.dist(nodes[ids[i]].pos, nodes[ids[i - 1]].pos);
+    const par = c.parentNode >= 0 ? nodeChain[c.parentNode] : -1;
+    return { pivot: a.slice(), x: ext > 1e-6 ? v3.norm(v3.sub(b, a)) : [0, 1, 0], extent: Math.max(1e-3, ext), parent: par < 0 ? ci : par, level: c.level };
+  });
+  const skeleton = [], cuts = []; // LOD-final centrelines (collision); sawn ends (props)
+  // density-AO occluders come from the growth graph, not this LOD's mesh, so every LOD gets the same shading:
+  // each wood segment (silhouette area 2r × length) and each leaf-bearing node (its expected leaf area at LOD0)
+  const aoSamples = [];
+  if ((p.aoMode ?? 'density') === 'density') {
+    const s0 = p.leafSize ?? 0.3, la = s0 * s0 * (p.leafAspect ?? 1) * (p.crossedCards ? 1.4 : 1) * 0.5;
+    for (let i = 1; i < nodes.length; i++) {
+      const n = nodes[i], q = nodes[n.parent].pos, rr = (r[i] + r[n.parent]) * 0.5 * (tf && nodeChain[i] >= 0 && chains[nodeChain[i]].level === 0 ? 2 : 1);
+      aoSamples.push((n.pos[0] + q[0]) / 2, (n.pos[1] + q[1]) / 2, (n.pos[2] + q[2]) / 2, 2 * rr * v3.dist(n.pos, q));
+      if (p.leaves && !n.stem && ((!n.children.length || n.leaf) || r[i] < p.leafMaxRadius) && !(p.cardsAtTips && n.children.length)) {
+        const k = Math.min(1, (p.leafDensity ?? 0.5) * (!n.children.length ? 1.6 : 1)) * (n.leafN ?? Math.max(1, Math.round(p.leavesPerNode || 1)));
+        aoSamples.push(n.pos[0], n.pos[1] + s0 * 0.4, n.pos[2], la * k);
+      }
+    }
+  }
+  // v19.11 joined limbs (limbweld.js): at LOD0–1 side limbs grow out of a hole left in the parent instead of
+  // overlapping it. Pass 1 prepares every chain's centreline as before; pass 2 meshes parent-first, so each parent
+  // gets the rings its limbs' joints need, and each limb is joined to a parent that is already meshed.
+  const weldOn = (p.weldLimbs ?? true) && lod <= 1;
+  const weldMinR = (p.weldMin ?? 1) * (lod === 0 ? Math.max(2 * p.twigRadius, 0.055 * rootR, 0.0018 * H) : Math.max(3.2 * p.twigRadius, 0.11 * rootR, 0.008 * H)); // joints worth their rings
+  const prep = new Array(chains.length);
+  for (let ci = 0; ci < chains.length; ci++) {
+    const ch = chains[ci];
     const par = ch.parentNode >= 0 ? info[ch.parentNode] : null;
     const gAttach = par ? par.g : 0;
     const phase = par ? (ch.level === 1 ? rng() : (par.phase + rng.signed() * 0.12 + 1) % 1) : 0;
@@ -558,6 +589,7 @@ export function meshTree(nodes, p, lod = 0) {
         if (ch.level === 1 && tf.limbFrac) rr = Math.max(rr, tf.limbFrac * pr * Math.pow(1 - t, 1.3)); // limbs start as a share of the trunk
         rr = Math.min(rr, 0.8 * pr);
       }
+      if (!(ch.parentNode >= 0 && i === 0)) rr *= (ch.level === 0 || trunk) ? (p.trunkScale ?? 1) : Math.max(p.twigRadius / Math.max(1e-5, rr), (p.branchScale ?? 1) * (ch.level === 1 ? Math.sqrt(p.trunkScale ?? 1) : 1)); // v19 thickness controls (main limbs follow the trunk part-way)
       if (!(ch.parentNode >= 0 && i === 0)) finalR[id] = rr; // the joint node belongs to the parent chain
       pts.push(nodes[id].pos);
       rad.push(rr);
@@ -566,6 +598,23 @@ export function meshTree(nodes, p, lod = 0) {
     });
     // v17 limb collar: where a limb leaves a thicker parent it swells into it (bark collar), over extra rings near
     // the joint, instead of poking out of the parent as a plain tube
+    // v19 smooth stems (AMD's Hermite-spline stems): where a chain turns more than 12° at a point, add Catmull-Rom
+    // points around it (2 per kinked segment at LOD0, 1 at LOD1) — gnarled limbs bend instead of kinking; straight
+    // stretches get nothing, so it costs little
+    if ((p.splineStems ?? (p.mode === 'rec' || p.mode === 'wp')) && lod === 0 && !trunk && ch.level <= 2 && pts.length > 2) {
+      const P2 = [pts[0]], R2 = [rad[0]], A2 = [attr[0]], nIns = 1;
+      const turn = (i) => i <= 0 || i >= pts.length - 1 ? 0 : Math.acos(Math.max(-1, Math.min(1, v3.dot(v3.norm(v3.sub(pts[i], pts[i - 1])), v3.norm(v3.sub(pts[i + 1], pts[i]))))));
+      for (let i = 0; i < pts.length - 1; i++) {
+        if (Math.max(turn(i), turn(i + 1)) > 0.45 && v3.dist(pts[i], pts[i + 1]) > 6 * rad[i]) { // only long, sharply bent pieces
+          const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(pts.length - 1, i + 2)];
+          for (let k = 1; k <= nIns; k++) { const t = k / (nIns + 1), t2 = t * t, t3 = t2 * t; P2.push([0, 1, 2].map((c) => 0.5 * (2 * p1[c] + (-p0[c] + p2[c]) * t + (2 * p0[c] - 5 * p1[c] + 4 * p2[c] - p3[c]) * t2 + (-p0[c] + 3 * p1[c] - 3 * p2[c] + p3[c]) * t3))); R2.push(rad[i] + (rad[i + 1] - rad[i]) * t); A2.push(attr[i]); }
+        }
+        P2.push(pts[i + 1]); R2.push(rad[i + 1]); A2.push(attr[i + 1]);
+      }
+      pts = P2; rad = R2; attr = A2;
+    }
+    // the centreline a joined limb uses (no collar: the joint's band and smoothing take its place)
+    const wb = weldOn && !trunk && ch.parentNode > 0 && ch.level > 0 && pts.length > 1 ? { pts: pts.slice(), rad: rad.slice(), attr: attr.slice() } : null;
     const collar = p.collar ?? 0.7;
     if (!trunk && ch.parentNode >= 0 && collar > 0 && lod < 3 && rad.length > 1) {
       const pr = parentR, rb = rad[Math.min(1, rad.length - 1)];
@@ -586,8 +635,8 @@ export function meshTree(nodes, p, lod = 0) {
         pts = P2; rad = R2; attr = A2;
       }
     }
-    if (ch.level === 0 || trunk) { pts.unshift(v3.add(pts[0], [0, trunk ? -0.25 : -0.08, 0])); rad.unshift(rad[0]); attr.unshift(attr[0]); }
-    rad[rad.length - 1] *= isDead ? 0.8 : 0.35; // broken stubs end blunt
+    if ((ch.level === 0 || trunk) && p.flatCut !== 'both') { pts.unshift(v3.add(pts[0], [0, trunk ? -0.25 : -0.08, 0])); rad.unshift(rad[0]); attr.unshift(attr[0]); }
+    if (!(p.flatCut && (ch.level === 0 || trunk || nodes[ch.nodes[ch.nodes.length - 1]].cut))) { rad[rad.length - 1] *= isDead ? 0.8 : 0.35; if (wb) wb.rad[wb.rad.length - 1] *= isDead ? 0.8 : 0.35; } // broken stubs end blunt (v19 props: sawn ends stay full)
     if (trunk) { // finer rings up a shaped trunk (fins, lobes, swell need them)
       const step = Math.max(0.06, Math.min(0.5, H / 70)) * ([1, 1.8, 3, 4][lod] ?? 4), P2 = [], R2 = [], A2 = [];
       for (let i = 0; i < pts.length; i++) {
@@ -598,17 +647,69 @@ export function meshTree(nodes, p, lod = 0) {
       }
       pts = P2; rad = R2; attr = A2;
     }
+    const dedupe = (o) => { const keepI = [0]; for (let i = 1; i < o.pts.length; i++) if (v3.dist(o.pts[i], o.pts[keepI[keepI.length - 1]]) > 1e-4) keepI.push(i); if (keepI.length < o.pts.length) { o.pts = keepI.map((i) => o.pts[i]); o.rad = keepI.map((i) => o.rad[i]); o.attr = keepI.map((i) => o.attr[i]); } return o; }; // no zero-length pieces (bad normals)
+    ({ pts, rad, attr } = dedupe({ pts, rad, attr }));
+    if (pts.length < 2) continue;
+    if (wb) dedupe(wb);
     const baseSegs = p.radialSegs || 10;
     let segs = Math.max(3, Math.round(baseSegs * segMul * Math.pow(0.72, Math.min(ch.level, 4)) * Math.max(0.6, Math.min(1.4, Math.sqrt(rad[0] / Math.max(1e-4, rootR)) * 1.6))));
     if (trunk) segs = Math.max(segs, Math.round(tf.segs * segMul));
     const uRep = Math.max(1, Math.round((2 * Math.PI * rad[0] * (trunk ? tf.mean : 1)) / texWorld * 2));
+    prep[ci] = { pts, rad, attr, segs, uRep, trunk, isDead, wb: wb && wb.pts.length > 1 ? wb : null };
+  }
+  // ----- pass 2: mesh parent-first, joining limbs -----
+  const kidsOf = chains.map(() => []), plans = new Array(chains.length), recs = new Array(chains.length);
+  if (weldOn) chains.forEach((c, ci) => { if (prep[ci]?.wb) { const pc = nodeChain[c.parentNode]; if (pc >= 0 && prep[pc]) kidsOf[pc].push(ci); } });
+  const canon = [], wmap = new Map(), deadQuads = [], jointsAt = [];
+  let welded = 0;
+  for (let ci = 0; ci < chains.length; ci++) {
+    const pr = prep[ci];
+    if (!pr) continue;
+    const ch = chains[ci], { segs, uRep, trunk, isDead } = pr;
+    let { pts, rad, attr } = pr, weld = null;
+    if (plans[ci]) { const P = recs[nodeChain[ch.parentNode]]; if (P) weld = tryWeld(P, plans[ci], pr.wb, bark.pos.a, segs); if (weld) ({ pts, rad, attr } = weld.kid); }
+    const shapeY = trunk ? (y, a) => tf.shape(y, a) : null;
+    if (kidsOf[ci].length) { // plan this chain's limbs on it, and add the rings their joints need
+      const par = { pts, rad, S: arcLen(pts), F: tubeFrames(pts), shape: shapeY, segs, minR: weldMinR }, wants = [], owners = [];
+      for (const k of kidsOf[ci]) { const pl = planLimb(par, prep[k].wb); if (pl) { plans[k] = pl; wants.push(pl.wantLo, pl.wantHi); owners.push(k); } }
+      if (wants.length) { const ins = insertRings(pts, rad, attr, wants); ({ pts, rad, attr } = ins); owners.forEach((k, q) => { plans[k].ringLo = ins.rings[2 * q].ring; plans[k].ringHi = ins.rings[2 * q + 1].ring; }); }
+    }
     const before = bark.idx.n, v0 = bark.vcount;
+    fillElem(bark, 0);
     tubeMesh(bark, pts, rad, segs, (i) => attr[i], uRep, texWorld, trunk ? (i, a) => tf.shape(pts[i][1], a) : null);
+    fillElem(bark, ci);
+    if (weldOn) {
+      const row = segs + 1;
+      for (let v = v0; v < bark.vcount; v++) canon.push((v - v0) % row === segs ? v - segs : v); // a ring's last vertex repeats its first
+      if (kidsOf[ci].length) recs[ci] = { pts, rad, shape: shapeY, S: arcLen(pts), F: tubeFrames(pts), segs, row, uRep, v0, idx0: before, n: pts.length, claimed: new Uint8Array((pts.length - 1) * segs) };
+    }
+    if (weld) { // band from the parent's hole to ring 0; the joint's layers are smoothed once every chain is meshed
+      const vd0 = bark.vcount;
+      const bw = bridgeWeld(bark, weld, v0, uRep, texWorld, canon);
+      deadQuads.push(...weld.dead);
+      // light smoothing: edge, fillet row, ring 0 (+ ring 1 if close), and (in smoothWelds) one ring of the parent
+      const g = welded * 8, lim = 0.25 * weld.rc, S = arcLen(pts);
+      for (const e of weld.loop) wmap.set(canon[e.v], { w: 0.35, lim, g });
+      for (const v of bw.row) wmap.set(v, { w: 0.3, lim, g: g + 1 });
+      for (let i = 0; i < pts.length && S[i] <= 0.75 * weld.rc && i < 3; i++) for (let j = 0; j < segs; j++) wmap.set(v0 + i * (segs + 1) + j, { w: i === 0 ? 0.2 : 0.1, lim, g: g + 2 + i });
+      jointsAt.push({ c0: weld.c0, axis: weld.T0, rc: weld.rc, rp: plans[ci].Rp, elem: ci, dups: [vd0, bark.vcount] });
+      welded++;
+    }
+    skeleton.push({ level: ch.level, elem: ci, pts: pts.map((q) => q.slice()), rad: rad.map((x) => x * (trunk ? tf.mean : 1)), trunk: !!trunk, dead: isDead });
     if (isDead) darkRanges.push([v0, bark.vcount]);
     if (trunk && tf.cavity) for (let i = 0; i < pts.length; i++) for (let j = 0; j <= segs; j++) { const c = tf.cavity(pts[i][1], (j / segs) * Math.PI * 2); if (c > 0.02) darkV.push(v0 + i * (segs + 1) + j, c); }
     if (ch.level === 0 && !trunkRings) trunkRings = { v0, segs, pts: pts.slice(), rad: rad.slice() };
+    if (p.flatCut && (ch.level === 0 || trunk || nodes[ch.nodes[ch.nodes.length - 1]].cut)) cuts.push({ v0, segs, n: pts.length, ends: ch.level === 0 && p.flatCut === 'both' ? [0, pts.length - 1] : [pts.length - 1] });
     tris += (bark.idx.n - before) / 3;
     chainCount++;
+  }
+  if (deadQuads.length) { // drop the parent quads under the joined limbs, then round the joints
+    const I = bark.idx.a, dead = new Uint8Array(bark.idx.n / 3);
+    for (const o of deadQuads) { dead[o / 3] = 1; dead[o / 3 + 1] = 1; }
+    let w = 0;
+    for (let t = 0; t < dead.length; t++) if (!dead[t]) { I[w++] = I[t * 3]; I[w++] = I[t * 3 + 1]; I[w++] = I[t * 3 + 2]; }
+    tris -= (bark.idx.n - w) / 3; bark.idx.n = w;
+    smoothWelds(bark, canon, wmap, bark.idx.n, p.weldSmooth ?? 2);
   }
 
   // ----- leaves: cards grow from twigs (phyllotaxis), atlas variants, optional hanging strands -----
@@ -636,10 +737,11 @@ export function meshTree(nodes, p, lod = 0) {
       const out = v3.norm(v3.sub(n.pos, cc));
       const inf = info[i] || { g: 1, phase: rng() };
       const basePerp = v3.perp(t);
-      for (let k = 0; k < per; k++) {
+      const perN = n.leafN ?? per;
+      for (let k = 0; k < perN; k++) {
         if (rng() > p.leafDensity * densMul * (terminal ? 1.6 : 1)) continue;
         const s = p.leafSize * rng.range(0.75, 1.25) * sizeMul, w = s * aspect;
-        const side = v3.rot(basePerp, t, i * GOLD + (k * Math.PI * 2) / per + rng.signed() * 0.3);
+        const side = v3.rot(basePerp, t, i * GOLD + (k * Math.PI * 2) / perN + rng.signed() * 0.3);
         let up;
         if (p.leafHang) up = v3.norm(v3.add([0, -1, 0], v3.mul(side, 0.12 + rng() * 0.15)));
         else up = v3.norm(v3.add(v3.add(v3.mul(t, Math.cos(leafAng)), v3.mul(side, Math.sin(leafAng))), [rng.signed() * 0.15, -(p.leafDroop || 0) + rng.signed() * 0.1, rng.signed() * 0.15]));
@@ -673,29 +775,41 @@ export function meshTree(nodes, p, lod = 0) {
             leaves.vcount++;
           }
           leaves.idx.push(base, base + 1, base + 2, base + 2, base + 1, base + 3);
+          fillElem(leaves, Math.max(0, nodeChain[i]));
           leafVar.push([rng.signed() * (p.leafTintVar ?? 0.25), rng.range(0.88, 1.08), flower]);
         }
         cards++;
       }
     }
   }
-  // ----- surface roots (v17): roots running out from the foot along the ground, half sunk, rigid -----
+  // ----- surface roots (v17; v19 branching, after MTree's RootsFunction): roots run out from the foot, half sunk
+  // and pulled to the ground, wandering, and split into thinner side roots (`rootSplits`), rigid -----
   const nRoots = Math.round((p.roots ?? 0) * ([1, 0.75, 0.5, 0.5][lod] ?? 0.5));
   if (nRoots > 0 && trunkRings) {
     const rr0 = (tf ? tf.radius(0, H) : trunkRings.rad[1] || 0.1) * 0.42, reach = p.rootReach ?? 2.5, rrng = makeRng(p.seed * 11 + 9);
-    for (let k = 0; k < nRoots; k++) {
-      const a0 = (2 * Math.PI * (k + rrng.range(-0.3, 0.3))) / nRoots, len = reach * rrng.range(0.6, 1.1), n = Math.max(4, Math.round(len / (0.25 * ([1, 1.6, 2.4, 3][lod] ?? 3))));
-      const pts = [], rad = []; let a = a0;
-      for (let i = 0; i <= n; i++) {
-        const t = i / n, d = rr0 * 1.2 + len * t, R = rr0 * Math.pow(1 - t, 1.4) + 0.012;
-        a += rrng.signed() * 0.12;
-        pts.push([Math.cos(a) * d, R * (0.35 - 0.9 * t) + 0.04 * Math.sin(t * 9 + k), Math.sin(a) * d]); rad.push(R);
+    const splits = (p.rootSplits ?? 0.6) * (lod >= 2 ? 0.4 : 1), stepL = 0.25 * ([1, 1.6, 2.4, 3][lod] ?? 3);
+    const root = (start, a, len, R0, depth) => {
+      const n = Math.max(3, Math.round(len / stepL)), pts = [start], rad = [R0];
+      let ang = a, y = start[1];
+      for (let i = 1; i <= n; i++) {
+        const t = i / n, R = R0 * Math.pow(1 - t, 1.3) + 0.01;
+        ang += rrng.signed() * 0.14;
+        y += (R * 0.25 - y) * 0.45; // ground attraction: settle to a quarter of the radius above the soil (rest sunk)
+        const q = pts[i - 1], L = len / n;
+        pts.push([q[0] + Math.cos(ang) * L, y + 0.03 * Math.sin(t * 9 + depth * 2 + a), q[2] + Math.sin(ang) * L]); rad.push(R);
+        if (depth < 2 && i > 1 && i < n - 1 && rrng() < splits / n * 2.2) { // side root
+          const side = rrng() < 0.5 ? -1 : 1;
+          root(pts[i], ang + side * rrng.range(0.45, 0.95), len * (1 - t) * rrng.range(0.45, 0.75), R * 0.72, depth + 1);
+        }
       }
-      pts.unshift([Math.cos(a0) * rr0 * 0.3, rr0 * 0.6, Math.sin(a0) * rr0 * 0.3]); rad.unshift(rr0);
-      const segs = Math.max(4, Math.round(10 * segMul));
+      const segs = Math.max(4, Math.round(10 * segMul * (depth ? 0.7 : 1)));
       const b = bark.idx.n;
-      tubeMesh(bark, pts, rad, segs, () => [0, 0, 0], Math.max(1, Math.round((2 * Math.PI * rr0) / texWorld * 2)), texWorld);
+      tubeMesh(bark, pts, rad, segs, () => [0, 0, 0], Math.max(1, Math.round((2 * Math.PI * R0) / texWorld * 2)), texWorld);
       tris += (bark.idx.n - b) / 3;
+    };
+    for (let k = 0; k < nRoots; k++) {
+      const a0 = (2 * Math.PI * (k + rrng.range(-0.3, 0.3))) / nRoots, len = reach * rrng.range(0.6, 1.1);
+      root([Math.cos(a0) * rr0 * 0.3, rr0 * 0.6, Math.sin(a0) * rr0 * 0.3], a0, len + rr0 * 1.2, rr0, 0);
     }
   }
   // ----- ivy climbing the trunk (v17): vines walk over the trunk's own surface rings -----
@@ -714,25 +828,67 @@ export function meshTree(nodes, p, lod = 0) {
     for (const st of iv.stems) { const b = bark.idx.n; tubeMesh(bark, st.pts, st.pts.map((_, k) => st.r * (1 - 0.6 * k / st.pts.length)), 4, () => [0, 0, 0], 1, texWorld); tris += (bark.idx.n - b) / 3; }
     ivyOut = newOut(); ivyLeafQuads(ivyOut, iv.leaves, H, 0.3);
   }
+  // v19 props: sawn ends get a flat cap (own part, ring texture): a fan over the end ring of the tube
+  let cut = null;
+  if (cuts.length) {
+    const PA = bark.pos.a, C = newOut();
+    for (const c of cuts) for (const e of c.ends) {
+      const row = c.segs + 1, ring = []; let cx = 0, cy = 0, cz = 0;
+      for (let j = 0; j < c.segs; j++) { const q = (c.v0 + e * row + j) * 3; ring.push([PA[q], PA[q + 1], PA[q + 2]]); cx += PA[q]; cy += PA[q + 1]; cz += PA[q + 2]; }
+      const cen = [cx / c.segs, cy / c.segs, cz / c.segs], a = ring[0], b = ring[Math.floor(c.segs / 4)];
+      let nrm = v3.norm(v3.cross(v3.sub(a, cen), v3.sub(b, cen))); const along = e === 0 ? -1 : 1, prev = (c.v0 + (e === 0 ? row : (e - 1) * row)) * 3;
+      if (v3.dot(nrm, v3.sub(cen, [PA[prev], PA[prev + 1], PA[prev + 2]])) < 0) nrm = v3.mul(nrm, -1);
+      let Rm = 0; for (const q of ring) Rm = Math.max(Rm, v3.dist(q, cen));
+      const ex = v3.norm(v3.sub(a, cen)), ey = v3.cross(nrm, ex), base = C.vcount;
+      const pushV = (q) => { C.pos.push(...q); C.nrm.push(...nrm); const d = v3.sub(q, cen); C.uv.push(0.5 + v3.dot(d, ex) / (2.1 * Rm), 0.5 + v3.dot(d, ey) / (2.1 * Rm)); C.wind.push(0, 0, 0, 0); C.vcount++; };
+      pushV(cen); for (const q of ring) pushV(q);
+      for (let j = 0; j < c.segs; j++) { const i0 = base + 1 + j, i1 = base + 1 + ((j + 1) % c.segs); if (along > 0) C.idx.push(base, i0, i1); else C.idx.push(base, i1, i0); }
+    }
+    cut = finish(C, H); cut.color = new Float32Array(cut.position.length).fill(1);
+    // wind order check: flip if the fan faces inward
+    for (let t = 0; t < cut.index.length; t += 3) { const [i, j, k] = [cut.index[t], cut.index[t + 1], cut.index[t + 2]], P = cut.position, pa = [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]], fn = v3.cross(v3.sub([P[j * 3], P[j * 3 + 1], P[j * 3 + 2]], pa), v3.sub([P[k * 3], P[k * 3 + 1], P[k * 3 + 2]], pa)); if (v3.dot(fn, [cut.normal[i * 3], cut.normal[i * 3 + 1], cut.normal[i * 3 + 2]]) < 0) { cut.index[t + 1] = k; cut.index[t + 2] = j; } }
+  }
   const barkOut = finish(bark, H);
   barkOut.dark = { ranges: darkRanges, verts: darkV };
   const leafOut = finish(leaves, H);
   leafOut.cardStride = stride;
-  bakeColors(barkOut, leafOut, leafVar, p, H);
+  bakeColors(barkOut, leafOut, leafVar, p, H, aoSamples);
   const fill = (p.leafFill ?? 0) * (lod === 0 ? 1 : lod === 1 ? 0.5 : 0);
   const leavesF = fill > 0 ? Object.assign(interpolateLeaves(leafOut, fill, p.seed), { cardStride: stride }) : leafOut;
   if (fill > 0) cards = Math.floor(leavesF.position.length / 3 / stride);
   let ivy = null;
   if (ivyOut && ivyOut.vcount) { ivy = finish(ivyOut, H); const n = ivy.position.length / 3, c = new Float32Array(n * 3), ir = makeRng(p.seed + 77); for (let q = 0; q < n / 4; q++) { const k = ir.range(0.72, 1.0), t = ir.signed() * 0.08; for (let v = 0; v < 4; v++) { const o = (q * 4 + v) * 3; c[o] = Math.min(1, k * (1 + t)); c[o + 1] = k; c[o + 2] = Math.min(1, k * (1 - t)); } } ivy.color = c; ivy.cardStride = 4; }
   return {
-    bark: barkOut, leaves: leavesF, height: H, crownCenter: cc, ivy,
-    stats: { nodes: nodes.length, chains: chainCount, barkTris: tris, leafCards: cards, leafTris: leaves.idx.n / 3 },
+    bark: barkOut, leaves: leavesF, height: H, crownCenter: cc, ivy, skeleton, pivots, cut, jointsAt,
+    stats: { nodes: nodes.length, chains: chainCount, barkTris: tris, joints: welded, leafCards: cards, leafTris: leaves.idx.n / 3 },
   };
 }
 
-// Baked vertex colour (COLOR_0): ambient occlusion from depth inside the crown + per-card tint variation.
-function bakeColors(bark, leaves, leafVar, p, H) {
-  const ao = p.ao ?? 0.75;
+// v19 density AO (after MTree's density ambient occlusion): occluders are point samples — every leaf card (weight =
+// its area) and every wood segment (weight = its silhouette area). A point's occlusion sums, over samples within R,
+// weight × clamp(n·dir + 0.5) × e^(−d / (R/2)) / d²: roughly the solid angle of what sits in front of its normal,
+// fading with distance. Real crotches, dense crown cores and the shade under big limbs, instead of an ellipsoid guess.
+export function occlusionField(S, R, soft = 0.17) {
+  const s2 = soft * soft, cell = R, grid = new Map(), key = (i, j, k) => ((i * 73856093) ^ (j * 19349663) ^ (k * 83492791)) | 0, lam = R * 0.5, R2 = R * R;
+  for (let s = 0; s < S.length; s += 4) { const k = key(Math.floor(S[s] / cell), Math.floor(S[s + 1] / cell), Math.floor(S[s + 2] / cell)); let a = grid.get(k); if (!a) grid.set(k, a = []); a.push(s); }
+  return (x, y, z, nx, ny, nz) => {
+    let occ = 0; const ci = Math.floor(x / cell), cj = Math.floor(y / cell), ck = Math.floor(z / cell);
+    for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) for (let dk = -1; dk <= 1; dk++) {
+      const a = grid.get(key(ci + di, cj + dj, ck + dk)); if (!a) continue;
+      for (let q = 0; q < a.length; q++) {
+        const s = a[q], dx = S[s] - x, dy = S[s + 1] - y, dz = S[s + 2] - z, d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > R2 || d2 < 1e-6) continue;
+        const d = Math.sqrt(d2), c = (nx * dx + ny * dy + nz * dz) / d + 0.5;
+        if (c > 0) occ += S[s + 3] * Math.min(1.5, c) * Math.exp(-d / lam) / (d2 + s2);
+      }
+    }
+    return occ;
+  };
+}
+// Baked vertex colour (COLOR_0): ambient occlusion (density AO, v19; or depth inside the crown ellipsoid with
+// aoMode 'crown') + per-card tint variation.
+function bakeColors(bark, leaves, leafVar, p, H, woodSamples = []) {
+  const ao = p.ao ?? 0.75, dens = (p.aoMode ?? 'density') === 'density';
   const L = leaves.position;
   let mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < L.length; i += 3) for (let k = 0; k < 3; k++) { mn[k] = Math.min(mn[k], L[i + k]); mx[k] = Math.max(mx[k], L[i + k]); }
@@ -742,9 +898,19 @@ function bakeColors(bark, leaves, leafVar, p, H) {
   const depth = (x, y, z) => Math.hypot((x - c[0]) / e[0], (y - c[1]) / e[1], (z - c[2]) / e[2]); // 0 centre .. ~1 crown surface
   const sm = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
   const lc = new Float32Array(L.length);
+  // density AO: occluder samples = leaf cards + wood; evaluated once per card (at its centre, its own card excluded)
+  let field = null, cardOcc = null;
+  const AOK = p.aoDensityK ?? 0.14;
+  if (dens && woodSamples.length) {
+    const LN = leaves.normal, nq = Math.floor(L.length / 12);
+    const R = Math.max(0.5, Math.min(3, 0.3 * (has ? Math.max(...e) : H * 0.4)));
+    field = occlusionField(woodSamples, R, Math.max(0.08, (p.leafSize ?? 0.3) * 0.6));
+    cardOcc = new Float32Array(nq);
+    for (let q = 0; q < nq; q++) { const o = q * 12; let nx = 0, ny = 0, nz = 0; for (let v = 0; v < 4; v++) { nx += LN[o + v * 3]; ny += LN[o + v * 3 + 1]; nz += LN[o + v * 3 + 2]; } const l = Math.hypot(nx, ny, nz) || 1; cardOcc[q] = Math.exp(-AOK * field((L[o] + L[o + 3] + L[o + 6] + L[o + 9]) / 4, (L[o + 1] + L[o + 4] + L[o + 7] + L[o + 10]) / 4, (L[o + 2] + L[o + 5] + L[o + 8] + L[o + 11]) / 4, nx / l, ny / l, nz / l)); }
+  }
   for (let v = 0; v < L.length / 3; v++) {
     const [tv, br, flower] = leafVar[Math.floor(v / 4)] || [0, 1, false];
-    let occ = 0.28 + 0.72 * sm(0.1, 1.0, depth(L[v * 3], L[v * 3 + 1], L[v * 3 + 2]));
+    let occ = field ? 0.15 + 0.85 * cardOcc[Math.floor(v / 4)] : 0.28 + 0.72 * sm(0.1, 1.0, depth(L[v * 3], L[v * 3 + 1], L[v * 3 + 2]));
     occ *= 0.85 + 0.15 * Math.min(1, L[v * 3 + 1] / H);
     const a = 1 - ao * (1 - occ) * (flower ? 0.5 : 1);
     const tint = flower ? [1, 1, 1] : [1 + 0.28 * tv, 1 + 0.1 * tv, 1 - 0.22 * tv];
@@ -754,8 +920,9 @@ function bakeColors(bark, leaves, leafVar, p, H) {
   const B = bark.position, BN = bark.normal, bc = new Float32Array(B.length), tv = p.barkTint ?? 0.5, alg = p.barkAlgae ?? 0.4;
   for (let v = 0; v < B.length / 3; v++) {
     const x = B[v * 3], y = B[v * 3 + 1], z = B[v * 3 + 2];
-    let occ = has ? 0.45 + 0.55 * sm(0.2, 1.1, depth(x, y, z)) : 1;
-    if (has) occ = Math.max(occ, 1 - sm(mn[1] - 0.4, mn[1] + 0.3, y)); // trunk below the crown stays lit
+    let occ;
+    if (field) occ = 0.3 + 0.7 * Math.exp(-AOK * field(x, y, z, BN[v * 3], BN[v * 3 + 1], BN[v * 3 + 2]));
+    else { occ = has ? 0.45 + 0.55 * sm(0.2, 1.1, depth(x, y, z)) : 1; if (has) occ = Math.max(occ, 1 - sm(mn[1] - 0.4, mn[1] + 0.3, y)); } // trunk below the crown stays lit
     occ *= 0.62 + 0.38 * Math.min(1, Math.max(0, y) / 0.35); // soil contact darkening
     const a = 1 - ao * (1 - occ);
     // v16: large-scale tone variation across the wood (breaks up the bark tile's repetition on big trunks) and a
@@ -849,13 +1016,24 @@ Object.assign(TREE_PRESETS, {
   'Anime cherry blossom': R({ seed: 103, canopy: 'anime', clumpSize: 1.3, lengths: [2.4, 3.6, 1.6, 0.55], children: [6, 6, 4], angles: [0, 58, 48, 40], starts: [0, 0.5, 0.25, 0.2], gnarls: [0.06, 0.1, 0.13, 0.15], sections: [8, 8, 5, 3], force: -0.004, leafHue: 342, animeShadow: 28, animeLight: -14, animeSat: 0.5, animeLift: 2.1, leafSize: 0.32, leafDensity: 0.65, barkStyle: 'cherry', barkHue: 20, trunk: { form: 'gnarled', radius: 0.26, flare: 0.5, lobes: 3, depth: 0.3, twist: 0.6, lumps: 0.06, limb: 1.6, limbFrac: 0.3 } }),
   'Anime spruce': { ...TREE_PRESETS['Spruce (whorled)'], seed: 21, canopy: 'anime', leafHue: 150, clumpSize: 1.3, clumpSquash: 0.5, animeShadow: 45, animeLight: 30, animeSat: 0.5 },
 });
+// v19: species presets use their own procedural leaf (core/procleaf.js)
+for (const [n, ln] of [['Broadleaf (oak)', 'oak'], ['European beech', 'beech'], ['Linden (branch cards)', 'linden'], ['Chestnut (clumped)', 'chestnut'], ['Elm (clumped)', 'elm'], ['Aspen (recursive)', 'aspen'], ['Birch (tall)', 'birch'], ['Shagbark hickory', 'elliptic'], ['Oak (branch cards)', 'oak'], ['Ancient oak', 'oak']]) Object.assign(TREE_PRESETS[n], { leafStyle: 'proc', leafShapeName: ln, leafShape: structuredClone(LEAF_SHAPES[ln]) });
 TREE_PRESETS['Anime round bush'] = { ...TREE_PRESETS['Rounded shrub'], seed: 17, canopy: 'anime', leafHue: 115, clumpSize: 0.55, animeSat: 0.6 };
 TREE_PRESETS['Anime azalea'] = { ...TREE_PRESETS['Azalea'], seed: 19, canopy: 'anime', leafHue: 328, clumpSize: 0.45, animeShadow: 26, animeLight: -12, animeSat: 0.5, animeLift: 2 };
 TREE_PRESETS['Ivy wall'] = { mode: 'wall', seed: 7, wallWidth: 3, wallHeight: 2.4, cover: 0.85, vines: 9, density: 40, leafSize: 0.19, side: 2.4, branch: 0.9, showWall: true, ivyHue: 118, impostor: false, ao: 0.75, leafStyle: 'ivy', leafHue: 118, barkStyle: 'smooth' };
-TREE_PRESETS['Ancient oak'] = { ...TREE_PRESETS['Ancient oak'], roots: 7, rootReach: 3, deadwood: 0.12, ivy: { on: true, height: 0.35, vines: 7, density: 22, leafSize: 0.16 }, trunk: { ...TREE_PRESETS['Ancient oak'].trunk, hollow: 0.55 } };
+TREE_PRESETS['Ancient oak'] = { ...TREE_PRESETS['Ancient oak'], barkStyle: 'oak_thick', roots: 7, rootReach: 3, deadwood: 0.12, ivy: { on: true, height: 0.35, vines: 7, density: 22, leafSize: 0.16 }, trunk: { ...TREE_PRESETS['Ancient oak'].trunk, hollow: 0.55 } };
 TREE_PRESETS['Kapok (rainforest giant)'] = { ...TREE_PRESETS['Kapok (rainforest giant)'], roots: 6, rootReach: 5 };
 TREE_PRESETS['Old olive'] = { ...TREE_PRESETS['Old olive'], deadwood: 0.15, roots: 4, rootReach: 1.2, trunk: { ...TREE_PRESETS['Old olive'].trunk, hollow: 0.4 } };
 TREE_PRESETS['Dead snag'] = TK({ seed: 113, leaves: false, deadwood: 0.6, lengths: [6, 3.2, 1.4, 0.4], children: [7, 4, 3], angles: [0, 55, 45, 40], starts: [0, 0.45, 0.3, 0.2], gnarls: [0.04, 0.1, 0.14, 0.15], sections: [10, 7, 5, 3], trunk: { form: 'oak', radius: 0.45, flare: 0.6, lobes: 5, depth: 0.4, lobeH: 1, lumps: 0.08, limb: 1.8, limbFrac: 0.35, hollow: 0.7 }, roots: 5, rootReach: 1.6, barkStyle: 'shagbark', barkHue: 10, ivy: { on: true, height: 0.55, vines: 5, density: 20, leafSize: 0.15 } });
+// ---- Weber & Penn species (v19): the paper's generator with 20 species tables (core/wpspecies.js) ----
+export const WP_PRESET_NAMES = [];
+// (needle species keep the needle-spray atlas and cross their cards; broadleaves become sprig cards past the budget)
+const WP_LEAF = { 'Quaking aspen': 'aspen', 'California black oak': 'oak', 'Black tupelo': 'tupelo', 'Cambridge oak': 'oak', Apple: 'elliptic', 'Hill cherry': 'cherry', Sassafras: 'sassafras', 'Silver birch': 'birch', 'Lombardy poplar': 'poplar', 'Weeping willow': 'willow', 'Weeping willow (paper original)': 'willow', Bamboo: 'willow', 'Sphere topiary': 'ovate' };
+for (const [name, sp] of Object.entries(WP_SPECIES)) {
+  const nm = `${name} (W&P)`; WP_PRESET_NAMES.push(nm);
+  const ln = WP_LEAF[name]; // v19: each broadleaf species gets its own procedural leaf (sprig cards of it)
+  TREE_PRESETS[nm] = { ...TREE_PRESETS['Broadleaf (oak)'], mode: 'wp', seed: 7, wp: { ...structuredClone(WP_DEF), ...structuredClone(sp.wp), leafBlosNum: sp.wp.leafBlosNum ?? sp.wp.leaves ?? WP_DEF.leafBlosNum }, wpDetail: 0.5, leafCards: 2600, wpScale: 1, wpLeafScale: 1.25, leafStyle: sp.leafStyle, barkStyle: sp.barkStyle, leafHue: sp.leafHue, sprigShape: sp.leafStyle === 'needle' ? null : ln ? 'proc' : sp.sprigShape, ...(ln ? { leafShapeName: ln, leafShape: structuredClone(LEAF_SHAPES[ln]), ...(sp.leafStyle !== 'flowering' ? { leafStyle: 'proc' } : {}) } : {}), leafDensity: 1, leavesPerNode: 1, leafMaxRadius: 0, twigRadius: 0.004, cullTwigs: 2.5, wpMaxNodes: 4500, radialSegs: 9, simplify: 3, barkTexWorld: 1.2, normalBlend: 0.7, leafAngle: 40, leafDroop: 0.1, leafHang: sp.leafStyle === 'willow' && !sp.barkHue, crossedCards: sp.leafStyle === 'needle', flowerRatio: sp.flowerRatio ?? 0, flowerHue: sp.flowerHue ?? 330, ...(sp.barkHue ? { barkHue: sp.barkHue } : {}) };
+}
 export const BUSH_PRESETS = ['Rounded shrub', 'Boxwood hedge', 'Flowering bush', 'Fern clump', 'Juniper', 'Hydrangea', 'Holly', 'Blueberry', 'Rose bush', 'Sage scrub', 'Azalea', 'Hazel', 'Salal', 'Rosemary', 'Thorn scrub', 'Creosote bush', 'EZ bush (recursive)', 'Climbing rose (trellis)', 'Ivy wall', 'Anime round bush', 'Anime azalea'];
 
 // ---- ivy wall (v17, Bushes → mode 'wall'): vines over a vertical wall plane (x across, y up, wall face at z = 0) ----
@@ -886,6 +1064,61 @@ export function wallMesh(p) {
 // grow the branch graph of a tree preset (mode 'sc' | 'ls' | 'rec' | 'whorl'; palms and succulents have their own builders)
 export function growTree(p) {
   if (p.mode === 'wall') return null;
-  return p.mode === 'ls' ? growLSystem(p) : p.mode === 'rec' ? growRecursive(p) : p.mode === 'whorl' ? growWhorl(p) : growSpaceColonization(p);
+  return p.mode === 'ls' ? growLSystem(p) : p.mode === 'rec' ? growRecursive(p) : p.mode === 'whorl' ? growWhorl(p) : p.mode === 'wp' ? growWeberPenn(p) : growSpaceColonization(p);
 }
 export const generateTree = (p, lod = 0) => meshTree(growTree(p), p, lod);
+
+// ---------- v19: flat shading (low-poly / PSX look): unweld so every triangle has its own face normal ----------
+export function flatShade(g) {
+  const I = g.index, n = I.length, P = new Float32Array(n * 3), N = new Float32Array(n * 3), out = { position: P, normal: N, index: new Uint32Array(n).map((_, i) => i) };
+  for (const [k, w] of [['uv', 2], ['wind', 4], ['color', g.colorSize || 3], ['elem', 1]]) if (g[k]) { const A = new Float32Array(n * w); for (let i = 0; i < n; i++) for (let c = 0; c < w; c++) A[i * w + c] = g[k][I[i] * w + c]; out[k] = A; }
+  if (g.colorSize) out.colorSize = g.colorSize;
+  for (let t = 0; t < n; t += 3) {
+    for (let v = 0; v < 3; v++) for (let c = 0; c < 3; c++) P[(t + v) * 3 + c] = g.position[I[t + v] * 3 + c];
+    const a = [P[t * 3], P[t * 3 + 1], P[t * 3 + 2]], fn = v3.norm(v3.cross(v3.sub([P[t * 3 + 3], P[t * 3 + 4], P[t * 3 + 5]], a), v3.sub([P[t * 3 + 6], P[t * 3 + 7], P[t * 3 + 8]], a)));
+    for (let v = 0; v < 3; v++) N.set(fn, (t + v) * 3);
+  }
+  return { ...g, ...out, cardStride: g.cardStride };
+}
+// ---------- v19: age (0.15 sapling … 1 mature) as a parameter transform; season-free ----------
+export function ageParams(p) {
+  const a = Math.max(0.1, Math.min(1, p.age ?? 1)); if (a >= 0.999) return p;
+  const q = structuredClone(p), k = 0.3 + 0.7 * a;
+  if (q.mode === 'rec') {
+    q.lengths = q.lengths.map((l, i) => l * (i === 0 ? k : 0.35 + 0.65 * a)); q.children = q.children.map((c, i) => Math.max(1, Math.round(c * (i === 0 ? 0.5 + 0.5 * a : 0.4 + 0.6 * a))));
+    if (a < 0.45) q.levels = Math.max(1, (q.levels ?? 3) - 1);
+    q.gnarls = q.gnarls.map((g) => g * (0.5 + 0.5 * a));
+  } else if (q.mode === 'sc') { q.crownRadius *= k; q.crownHeight *= k; q.trunkHeight *= k; q.attractors = Math.round(q.attractors * (0.35 + 0.65 * a)); q.influence *= 0.6 + 0.4 * a; }
+  else if (q.mode === 'whorl') { q.height *= k; q.spread *= k; }
+  if (q.trunk?.form && q.trunk.form !== 'none') q.trunk = { ...q.trunk, radius: q.trunk.radius * (0.2 + 0.8 * a * a), lobeH: (q.trunk.lobeH ?? 1.2) * k, hollow: a < 0.6 ? 0 : q.trunk.hollow };
+  if (a < 0.6) { q.deadwood = 0; q.roots = Math.round((q.roots ?? 0) * a); if (q.ivy) q.ivy = { ...q.ivy, on: false }; }
+  q.leafSize *= 0.75 + 0.25 * a;
+  return q;
+}
+// ---------- v19 props from any tree: a stump (trunk sawn at `cutHeight`) or a fallen log (trunk + broken limb stubs,
+// sawn at both ends), after Infinigen's deformed trees and Cosmo Tree Gen's stump roadmap ----------
+export function propNodes(nodes, p) {
+  const r = computeRadii(nodes, p), out = [], H = nodes.reduce((m, n) => Math.max(m, n.pos[1]), 0.1);
+  const add = (pos, parent, rr, extra = {}) => { const i = out.length; out.push({ pos, parent, children: [], r: rr, ...extra }); if (parent >= 0) out[parent].children.push(i); return i; };
+  const next = (n) => { const ch = nodes[n].children; if (!ch.length) return -1; const s = ch.find((c) => nodes[c].sid !== undefined && nodes[c].sid === nodes[n].sid); if (s !== undefined) return s; let m = ch[0]; for (const c of ch) if (r[c] > r[m]) m = c; return m; };
+  const top = p.prop === 'stump' ? (p.cutHeight ?? 0.6) : Math.min(H * 0.8, p.logLength ?? 4);
+  let n = 0, cur = add(nodes[0].pos.slice(), -1, r[0], { sid: 1 });
+  while (true) {
+    const m = next(n); if (m < 0) break;
+    const a = nodes[n].pos, b = nodes[m].pos;
+    if (b[1] >= top) { const t = (top - a[1]) / Math.max(1e-4, b[1] - a[1]); add(v3.lerp(a, b, Math.max(0, Math.min(1, t))), cur, r[n] + (r[m] - r[n]) * t, { sid: 1 }); break; }
+    if (p.prop === 'log') for (const c of nodes[n].children) if (c !== m && r[c] > p.twigRadius * 3) { // broken limb stubs
+      const d = v3.norm(v3.sub(nodes[c].pos, a)), L = Math.min(0.5, 0.15 + 2.5 * r[c]);
+      const s0 = add(v3.add(a, v3.mul(d, r[n] * 0.6)), cur, r[c], { sid: 100 + c }); add(v3.add(a, v3.mul(d, r[n] * 0.6 + L)), s0, r[c] * 0.9, { sid: 100 + c, cut: true });
+    }
+    cur = add(b.slice(), cur, r[m], { sid: 1 }); n = m;
+  }
+  for (const q of out) q.leafN = 0;
+  return out;
+}
+// lay a log's geometry on the ground: trunk axis (y) → along x, sunk by a fifth of its radius
+export function layDown(g, R) {
+  const P = g.position, N = g.normal, out = { ...g, position: new Float32Array(P.length), normal: N ? new Float32Array(N.length) : undefined, wind: g.wind ? new Float32Array(g.wind.length) : undefined };
+  for (let i = 0; i < P.length; i += 3) { out.position[i] = P[i + 1]; out.position[i + 1] = -P[i] + R * 0.8; out.position[i + 2] = P[i + 2]; if (N) { out.normal[i] = N[i + 1]; out.normal[i + 1] = -N[i]; out.normal[i + 2] = N[i + 2]; } }
+  return out;
+}
