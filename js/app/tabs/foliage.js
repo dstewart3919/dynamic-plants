@@ -29,7 +29,8 @@ const FOL_UI = {
   bushes: { seasonT: 2, age: 1, flatShade: false, prop: 'tree', cutHeight: 0.4, logLength: 1.5, leafTrans: 0.5, barkHue: 28, flowerHue: 330, impostor: true, canopy: 'cards', puffLod: true, puffTris: 400, puffSize: 1, puffLump: 0.18, fillerShrink: 0.8, barkRelief: 1, crownShade: 1, impostorType: 'cards', clumpSize: 0, clumpFringe: 1, clumpSquash: 1, clumpLump: 0.22, animeShadow: 38, animeLight: 16, animeSat: 0.55, animeLift: 1, grove: { on: false, count: 9, variants: 4, spacing: 0.9, sizeVar: 0.2 } },
 };
 // ui: the user's current panel-only settings, kept across preset switches
-const folParams = (tab, name, ui = {}) => ({ preset: name, trunkScale: 1, branchScale: 1, rootSplits: 0.6, weldLimbs: true, ...FOL_UI[tab], ...ui, ...structuredClone(TREE_PRESETS[name]) });
+// collar / deadwood / roots / leafFill: the generator's own defaults, so their sliders show what is built
+const folParams = (tab, name, ui = {}) => ({ preset: name, trunkScale: 1, branchScale: 1, rootSplits: 0.6, weldLimbs: true, collar: 0.7, deadwood: 0, roots: 0, leafFill: 0, ...FOL_UI[tab], ...ui, ...structuredClone(TREE_PRESETS[name]) });
 const FOL = { trees: folParams('trees', 'Broadleaf (oak)'), bushes: folParams('bushes', 'Rounded shrub') };
 let treeP = FOL.trees;
 const folKind = () => (state.tab === 'bushes' ? 'bush' : 'tree');
@@ -564,6 +565,7 @@ function panelFoliage(B) {
   if (treeP.leafStyle === 'proc' || treeP.sprigShape === 'proc' || treeP.sprig?.shape === 'proc') { // v19 procedural leaf
     treeP.leafShape ??= structuredClone(LEAF_SHAPES[treeP.leafShapeName] || LEAF_SHAPES.ovate);
     const ls = treeP.leafShape;
+    ls.curl ??= 0;
     L.select('Leaf shape', treeP, 'leafShapeName', Object.keys(LEAF_SHAPES), () => { treeP.leafShape = structuredClone(LEAF_SHAPES[treeP.leafShapeName]); renderPanel(); re(); });
     L.select('Margin', ls, 'margin', ['entire', 'serrate', 'doubly', 'dentate', 'crenate', 'spiny', 'lobed'], () => { renderPanel(); re(); });
     if (ls.margin === 'lobed') { L.slider('Lobes', ls, 'lobes', 1, 13, 1, re); L.slider('Lobe depth', ls, 'lobeDepth', 0, 0.7, 0.01, re); } else if (ls.margin !== 'entire') { L.slider('Teeth', ls, 'teeth', 3, 60, 1, re); L.slider('Tooth depth', ls, 'toothDepth', 0, 0.2, 0.005, re); }
