@@ -44,7 +44,7 @@ export function showAsset({ frame = false } = {}) {
     } else mesh = new THREE.Mesh(toGeometry(part.geom), mat);
     if (!state.checker && !Array.isArray(mat) && mat.userData?.depthMat) mesh.customDepthMaterial = mat.userData.depthMat;
     mesh.castShadow = !part.noShadow && !(light && li < 2); mesh.receiveShadow = true; mesh.name = part.name;
-    mesh.onBeforeRender = keepFor(grp);
+    mesh.onBeforeRender = keepFor(grp); if (part.geom.items) mesh.userData.hang = part; if (part.role === 'hair') mesh.userData.hair = true;
     grp.add(mesh);
   }
   if (light && li < 2) for (const part of a.shadowParts()) { const m = shadowOnly(new THREE.Mesh(toGeometry(part.geom), part.materials)); m.customDepthMaterial = [].concat(part.materials)[0]?.userData?.depthMat; m.name = `shadow_${part.name}`; grp.add(m); }

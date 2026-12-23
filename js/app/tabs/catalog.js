@@ -1,6 +1,7 @@
 // Catalogue tabs (v22): Ferns, Mushrooms, Moss & lichen, Crops, Tropical, Climbers, Leaves. One factory: a tab is a
 // table of species (core/flora.js, core/climber.js) → K variant meshes, scattered as instances, one material. The panel
 // shows a slider for every number the chosen species has, so each generator brings its own controls.
+import { grownParams } from '../../core/growth.js';
 import * as THREE from 'three';
 import { busy, debounce, toast, slug } from '../dom.js';
 import { state } from '../state.js';
@@ -8,6 +9,7 @@ import { windify, setWindHeight, setLook, glowify, tipGlow } from '../shading.js
 import { setAsset, frameAsset } from '../view.js';
 import { perVariant, instanceArrays } from '../geometry.js';
 import { tuftCardsLod } from '../bake.js';
+import { hangParts } from '../produce.js';
 import { closeMesh, setLeafKind } from '../leafclose.js';
 import { renderPanel, windSection, regenIfStale, animeSection, animeOpts, refill } from '../panels.js';
 import { paintAnime } from '../../core/anime.js';
@@ -33,7 +35,7 @@ const SLIDERS = [['heightMin', 'Height min (m)', 0.003, 8, 0.001], ['heightMax',
   ['strands', 'Strands', 4, 80, 1], ['width', 'Curtain width (m)', 0.05, 2, 0.01], ['strandWidth', 'Strand width (m)', 0.003, 0.05, 0.001], ['wave', 'Waviness', 0, 0.2, 0.002],
   ['blades', 'Leaves', 0, 40, 1], ['bladeLen', 'Leaf length (m)', 0.03, 2.5, 0.01], ['petiole', 'Leaf stalk', 0, 1.5, 0.01], ['elMin', 'Outer leaves lift°', -20, 90, 1], ['elMax', 'Inner leaves lift°', 0, 90, 1], ['bladeTilt', 'Blade nod', -0.5, 1.8, 0.01], ['droop', 'Droop', -1, 3, 0.01], ['fold', 'Fold', -0.3, 1, 0.01], ['ruffle', 'Ruffle', 0, 1.2, 0.01], ['holes', 'Holes', 0, 0.7, 0.01], ['tears', 'Tears', 0, 0.8, 0.01], ['tilt', 'Held at°', 0, 90, 1],
   ['ears', 'Ears', 0, 4, 1], ['earLen', 'Ear length (m)', 0.03, 0.4, 0.005], ['head', 'Seed head (m)', 0, 0.5, 0.01], ['awns', 'Awns', 0, 24, 1], ['awnLen', 'Awn length (m)', 0.01, 0.25, 0.005], ['nod', 'Nodding', 0, 3, 0.01], ['ripe', 'Ripeness', 0, 1, 0.01],
-  ['tubers', 'Tubers', 0, 16, 1], ['tuberSize', 'Tuber size (m)', 0.015, 0.12, 0.001], ['tuberSpread', 'Cluster spread (m)', 0.04, 0.4, 0.005], ['rootRadius', 'Root radius (m)', 0.005, 0.12, 0.001], ['rootLen', 'Root length (m)', 0.03, 0.5, 0.005], ['shoulder', 'Root above ground (m)', 0, 0.1, 0.001],
+  ['openEars', 'Ears with the husk open', 0, 1, 0.05], ['truss', 'Per bunch', 1, 12, 1], ['hands', 'Hands of bananas', 1, 10, 1], ['tubers', 'Tubers', 0, 16, 1], ['tuberSize', 'Tuber size (m)', 0.015, 0.12, 0.001], ['tuberSpread', 'Cluster spread (m)', 0.04, 0.4, 0.005], ['rootRadius', 'Root radius (m)', 0.005, 0.12, 0.001], ['rootLen', 'Root length (m)', 0.03, 0.5, 0.005], ['shoulder', 'Root above ground (m)', 0, 0.1, 0.001],
   ['headSize', 'Head size', 0.2, 1.2, 0.01], ['leafLen', 'Wrapper leaves', 0.6, 1.8, 0.01], ['cup', 'Cupping', 0, 1.5, 0.01], ['vines', 'Vines', 1, 10, 1], ['vineLen', 'Vine length (m)', 0.3, 4, 0.05], ['wander', 'Wander', 0, 1.5, 0.01],
   ['fruits', 'Fruit', 0, 30, 1], ['fruitSize', 'Fruit size (m)', 0.01, 0.5, 0.005], ['fruitLen', 'Fruit length ×', 0.5, 4, 0.05], ['ribs', 'Ribs', 0, 16, 1], ['stripes', 'Stripes', 0, 16, 1], ['branches', 'Side branches', 1, 5, 1],
   ['flowers', 'Flowers', 0, 6, 1], ['flowerSize', 'Flower size (m)', 0.04, 0.5, 0.005], ['bracts', 'Bracts', 0, 14, 1],
@@ -71,13 +73,13 @@ export function catalogTab({ id, presets, first, what, growing, note, look = { t
   const P = { species: first, ...structuredClone(presets[first]) }, climber = () => P.kind === 'climber';
   const build = (src) => {
     setLook(look);
-    const Q = structuredClone(src), vine = Q.kind === 'climber', n = vine ? 1 : Math.max(1, Math.round(Q.variants));
+    const Q = structuredClone(grownParams('flora', src)), vine = Q.kind === 'climber', n = vine ? 1 : Math.max(1, Math.round(Q.variants));
     const V = makeFloraVariants(Q, n), inst = vine ? [{ variant: 0, x: 0, z: 0, yaw: 0, scale: 1, tint: [1, 1, 1] }] : scatterFlora(Q, n), per = perVariant(inst, n);
     const paint = (g) => (Q.anime ? paintAnime(g, animeOpts(Q)) : g), sup = vine && Q.showSupport ? buildSupport(Q) : null;
-    const parts = (lod) => [...V.map((v, k) => ({ name: `v${k}`, geom: tipGlow(paint(vine ? buildClimber(Q, v, lod) : buildFlora(Q, v, lod)), Q.glow ?? 0, Q.glowFrom ?? 0.5), materials: mat, role: 'flower', uvMode: 'none', instances: per[k], variant: { kind: Q.kind, ...v, height: +v.height.toFixed(3) } })),
-      ...(sup ? [{ name: 'support', geom: sup, materials: mat, role: 'support', uvMode: 'none', instances: instanceArrays(inst) }] : [])];
-    const lod0 = parts(0), H = Math.max(...lod0.map((p) => p.geom.height)), R = vine ? Math.max(Q.supW, Q.supR * 2) / 2 + 0.3 : inst.length === 1 ? H * 0.6 : Q.patchRadius + Math.min(0.2, H);
-    setWindHeight(mat, H); setLeafKind(mat, Q.leaf ? { ...LEAF_SHAPES.ovate, ...Q.leaf } : null);
+    const parts = (lod) => { const hung = [], base = [...V.map((v, k) => ({ name: `v${k}`, geom: ((g) => { if (g.hang) hung.push([k, Q.grow ? g.hang.map((it) => (it.ripe === true ? { ...it, ripe: Q.ripeness } : it)) : g.hang, g.height]); return tipGlow(paint(g), Q.glow ?? 0, Q.glowFrom ?? 0.5); })(vine ? buildClimber(Q, v, lod) : buildFlora(Q, v, lod)), materials: mat, role: 'flower', uvMode: 'none', instances: per[k], variant: { kind: Q.kind, ...v, height: +v.height.toFixed(3) } })),
+      ...(sup ? [{ name: 'support', geom: sup, materials: mat, role: 'support', uvMode: 'none', instances: instanceArrays(inst) }] : [])]; for (const [k, items, h] of hung) for (const p of hangParts(items, lod ? 3 : 2, h, { prefix: `v${k}_`, rigid: Q.rigid })) base.push({ ...p, of: `v${k}`, instances: per[k] }); return base; }; // v37 real fruit, with its own skin
+    const lod0 = parts(0), H = Math.max(...lod0.map((p) => p.geom.height || 0)), R = vine ? Math.max(Q.supW, Q.supR * 2) / 2 + 0.3 : inst.length === 1 ? H * 0.6 : Q.patchRadius + Math.min(0.2, H);
+    setWindHeight(mat, H); for (const p of lod0) if (p.of) setWindHeight(p.materials, H); setLeafKind(mat, Q.leaf ? { ...LEAF_SHAPES.ovate, ...Q.leaf } : null);
     return { name: slug(Q.species), kind: id, lods: [lod0], flowers: { instances: inst, variants: V }, bounds: { min: [-R, 0, -R], max: [R, H * (Q.scaleMax ?? 1.2), R] },
       info: { generator: `${id} (${Q.kind})`, species: Q.species, params: Q }, makeLod: (i) => (i >= 3 ? (vine ? parts(2) : tuftCardsLod(parts(2), lod0)) : parts(i)), minLodTris: 0,
       optLog: vine ? `one vine mesh${sup ? ' + its support (a separate part: untick "Show the support" to export the vine alone)' : ''}` : `${inst.length} instances (${n} variants) — 1 material, 1 instanced draw per variant${Q.rigid ? '; rigid (no wind)' : ''}` };
@@ -111,7 +113,7 @@ export function catalogTab({ id, presets, first, what, growing, note, look = { t
     windSection(B);
     regenIfStale(id, re);
   };
-  return { keep: { live: () => P, name: (p) => p.species, base: (n) => presets[n] && { species: n, ...structuredClone(presets[n]) } }, panel, presets: () => Object.keys(presets), build: (name) => build({ species: name, ...structuredClone(presets[name]) }) };
+  return { keep: { live: () => P, name: (p) => p.species, base: (n) => presets[n] && { species: n, ...structuredClone(presets[n]) } }, panel, regen, stage: (g) => build({ ...P, growth: g }), presets: () => Object.keys(presets), build: (name) => build({ species: name, ...structuredClone(presets[name]) }) };
 }
 
 export const fernsTab = catalogTab({ id: 'ferns', presets: FERN_PRESETS, first: 'Lady fern', what: 'ferns and fern allies', growing: 'Growing ferns…', note: 'Fronds are a stalk with leaflet pairs; tree ferns and cycads put the crown on a trunk.' });

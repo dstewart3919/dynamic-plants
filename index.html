@@ -38,6 +38,7 @@
 <link rel="modulepreload" href="js/app/combine.js">
 <link rel="modulepreload" href="js/app/panels.js">
 <link rel="modulepreload" href="js/core/tree.js">
+<link rel="modulepreload" href="js/core/growth.js">
 <link rel="modulepreload" href="js/core/fruit.js">
 <link rel="modulepreload" href="js/core/sag.js">
 <link rel="modulepreload" href="js/core/trunkage.js">
@@ -46,10 +47,14 @@
 <link rel="modulepreload" href="js/core/wpspecies.js">
 <link rel="modulepreload" href="js/app/tabs/foliage.js">
 <link rel="modulepreload" href="js/app/cardtrim.js">
+<link rel="modulepreload" href="js/app/produce.js">
+<link rel="modulepreload" href="js/app/leafclose.js">
+<link rel="modulepreload" href="js/core/leafpaint.js">
+<link rel="modulepreload" href="js/core/producetex.js">
+<link rel="modulepreload" href="js/core/produce.js">
 <link rel="modulepreload" href="js/app/destruct.js">
 <link rel="modulepreload" href="js/core/slice.js">
 <link rel="modulepreload" href="js/app/blastfx.js">
-<link rel="modulepreload" href="js/app/leafclose.js">
 <link rel="modulepreload" href="js/core/genome.js">
 <link rel="modulepreload" href="js/core/puff.js">
 <link rel="modulepreload" href="js/core/voxel.js">
@@ -126,6 +131,10 @@
   .thumbs canvas { background: repeating-conic-gradient(#2a2f36 0 25%, #1e2228 0 50%) 0 0 / 12px 12px; border-radius: 4px; border: 1px solid var(--line); }
   .thumbs figcaption { font: 10px var(--mono); color: var(--dim); }
   #stats { white-space: pre-line; }
+  #view:has(#growBar) #stats { display: none; }
+  #growBar { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; width: min(460px, 92%); background: rgba(23,26,31,.9); border: 1px solid var(--line); border-radius: 9px; padding: 7px 10px; z-index: 5; }
+  #growBar input { flex: 1; min-width: 60px; accent-color: var(--accent2); }
+  #growBar button { background: none; border: 1px solid var(--line); color: var(--text); font: 500 12px var(--mono); padding: 5px 9px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
   #perf { position: absolute; right: 10px; top: 44px; font: 11px/1.5 var(--mono); color: var(--text); background: rgba(15,17,20,.85); border: 1px solid var(--line); padding: 8px 10px; border-radius: 6px; max-width: 280px; white-space: pre-line; }
   #perf button { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 5px; font: 11px var(--mono); padding: 4px 7px; margin: 6px 4px 0 0; cursor: pointer; }
   #perfNote { color: var(--accent2); }
@@ -173,6 +182,7 @@
     <button data-tab="tropical">Tropical</button>
     <button data-tab="climbers">Climbers</button>
     <button data-tab="leaves">Leaves</button>
+    <button data-tab="produce">Produce</button>
   </nav>
   <div class="spacer"></div>
   <button class="btn primary" id="btnExport" style="margin:0">Export</button>
@@ -186,6 +196,7 @@
       <button id="btnFrame">Frame</button>
       <button id="btnLods">LODs</button>
       <button id="btnBrowse" title="All presets of this tab as thumbnails">▦ Presets</button>
+      <button id="btnGrow" title="Watch it grow from a sprout; the first time it takes a few seconds to get ready">🌱 Grow</button>
       <button id="btnAutoLod" title="Switch LODs by distance with a dithered cross-fade (zoom out to see it)">Auto LOD</button>
       <button id="btnSlice" title="Draw a line to cut the tree; orbit is off while this is on">✂ Slice</button>
       <button id="btnBlastsmall" title="Then tap the tree: a small blast there">💥 Small</button>

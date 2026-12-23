@@ -1,7 +1,7 @@
 // Canvas textures: bark and grass-ground material sets (baked by core/texgen.js), leaf cards, UV checker.
 import { makeRng } from './core/rng.js';
 
-const cv = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+const cv = (w, h) => { if (typeof document === 'undefined') return new OffscreenCanvas(w, h); /* leafworker.js */ const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
 const hsl = (h, s, l, a = 1) => `hsla(${h},${s}%,${l}%,${a})`;
 
 import { bake, normalsFromHeight, occlusion, hueRotate, groundTexel, barkArrays, BARK_QUICK, BARK_DEPTH, GROUND_DEPTH, GROUND_STYLES } from './core/texgen.js';

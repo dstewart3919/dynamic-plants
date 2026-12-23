@@ -12,6 +12,7 @@ export const windU = {
   uTime: { value: 0 }, uWind: { value: 1 }, uDir: { value: new THREE.Vector3(1, 0, 0.35).normalize() },
   uGust: { value: 0.7 }, uGustScale: { value: 1 / 6 }, uGustSpeed: { value: 2.2 }, uFlutter: { value: 1 }, uFlutterSpeed: { value: 1 }, uBend: { value: 1 },
   uSnow: { value: 0 },
+  uSteady: { value: 0 }, // v38.3 while a plant grows: 1 + how limber it will be. The pace of its trembling must not follow its height then: pace × clock would jump
   // cursor push (sward "bend" tool / player interaction): world point, strength (eased), radius
   uTouch: { value: new THREE.Vector3(0, -999, 0) }, uTouchStr: { value: 0 }, uTouchR: { value: 0.6 },
   // foliage shading: back-lit translucency + dew sparkle (view-space sun dir, sun colour)
@@ -31,7 +32,7 @@ export const windU = {
   uCloseUp: { value: 1 }, // close-up leaf detail (v27; 0 while baking)
   uLeafCover: { value: 1 }, // far-leaf dithered coverage (0 while baking impostors/sprites: atlases stay clean)
 };
-export const WIND_UNIFORMS = 'uniform float uTime;\nuniform float uWind;\nuniform float uAmp;\nuniform float uBody;\nuniform float uPivot;\nuniform vec3 uDir;\nuniform float uGust;\nuniform float uGustScale;\nuniform float uGustSpeed;\nuniform float uFlutter;\nuniform float uFlutterSpeed;\nuniform float uBend;\nuniform vec3 uTouch;\nuniform float uTouchStr;\nuniform float uTouchR;\nuniform vec3 uCrownC;\nuniform vec3 uCrownR;\n';
+export const WIND_UNIFORMS = 'uniform float uTime;\nuniform float uWind;\nuniform float uAmp;\nuniform float uBody;\nuniform float uPivot;\nuniform vec3 uDir;\nuniform float uGust;\nuniform float uGustScale;\nuniform float uGustSpeed;\nuniform float uFlutter;\nuniform float uFlutterSpeed;\nuniform float uBend;\nuniform vec3 uTouch;\nuniform float uTouchStr;\nuniform float uTouchR;\nuniform vec3 uCrownC;\nuniform vec3 uCrownR;\nuniform float uSteady;\n';
 export const WIND_FUNCS = `
 float wHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float wNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
@@ -40,8 +41,10 @@ vec3 wRot(vec3 v, vec3 k, float a) { float c = cos(a), s = sin(a); return v * c 
 // turn p about a limb's joint (piv.xyz) by an angle that grows along the limb (1 - piv.w): leaning downwind, and
 // swinging sideways at the limb's own pace and timing (hashed from where it grows). flex = (lean, swing) in radians.
 vec3 limbTurn(vec3 p, vec4 piv, vec3 lD, float t, float strength, float tremble, vec2 flex, float ph0) {
+  float h = floor(fract(dot(piv.xyz, vec3(5.17, 3.71, 6.43))) * 1024.0) / 1024.0;
+  if (piv.w > 1.5) { float k = floor(piv.w * 0.5); h = (k - 1.0) / 1024.0; piv.w = clamp((piv.w - 2.0 * k - 0.5) * 2.0, 0.0, 1.0); } // our preview of a growing plant: its joints move, so each limb brings its timing along
   float s = 1.0 - piv.w; if (s <= 0.0) return p;
-  float h = wHash(piv.xz * 3.7 + piv.y), own = h * 6.2831853 + ph0, pace = 0.9 + 1.1 * fract(h * 7.3);
+  float own = h * 6.2831853 + ph0, pace = 0.9 + 1.1 * fract(h * 7.3);
   float lean = flex.x * strength * (0.75 + 0.35 * sin(t * 0.9 + own) + 0.6 * tremble);
   float swing = flex.y * (0.25 + strength) * (sin(t * pace + own * 3.0) + 0.45 * sin(t * pace * 2.3 + own * 5.0)) * 0.7;
   lean = 0.6 * tanh(lean / 0.6) * s; swing = 0.5 * tanh(swing / 0.5) * s; // never folds, however hard it blows
@@ -61,7 +64,7 @@ export const WIND_GLSL = (depth = false) => `
     float gust = smoothstep(0.35, 0.9, wNoise(wOrigin.xz * uGustScale - wD.xz * t * uGustSpeed * uGustScale)) * uGust;
     // SmartCore SmartGrass wind: smaller ripples ride on the gusts; a long (limber) plant swings slowly with its
     // neighbours, a short stiff one trembles quickly at its own pace
-    float limber = smoothstep(0.10, 0.24, uAmp);
+    float limber = uSteady > 0.0 ? uSteady - 1.0 : smoothstep(0.10, 0.24, uAmp); // uSteady: 0, except in our preview while a plant grows
     float ripple = wNoise(wOrigin.xz / 1.3 - wD.xz * t * uGustSpeed / 1.3 + 0.37);
     float strength = uWind * max(0.0, 0.65 + 0.2 * sin(t * 0.31 + wOrigin.x * 0.05) + gust + uGust * (ripple - 0.5) * mix(1.2, 0.45, limber) * 0.6);
     float ph = wind.b * 6.2831853 + dot(wOrigin.xz, vec2(0.53, 0.29));
@@ -139,6 +142,8 @@ export const WIND_GLSL = (depth = false) => `
 // exporter, which bakes its plants' motion the same way). Same law as WIND_GLSL with the current windU values; the cursor
 // push is left out. P: local positions, W: _WIND (vec4 per vertex), amp: the material's uAmp (plant height),
 // M: the mesh/instance matrix (THREE.Matrix4, or null at the origin), inst: instance index. Returns new positions.
+/** A limb's own timing, 0 … 1 in 1024 steps, from where it grows; the same here and in limbTurn. */
+export const limbTone = (x, y, z) => { const v = 5.17 * x + 3.71 * y + 6.43 * z; return Math.floor((v - Math.floor(v)) * 1024) / 1024; };
 const wHash = (x, y) => { const v = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return v - Math.floor(v); };
 const wNoise = (x, y) => { const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy, ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
   const a = wHash(ix, iy), b = wHash(ix + 1, iy), c = wHash(ix, iy + 1), d = wHash(ix + 1, iy + 1); return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy; };
@@ -152,7 +157,7 @@ export function windPoseCPU(P, W, amp, t, M = null, inst = 0, body = 0, piv = nu
   let sx = ly * 0 - lz * 1, sy = lz * 0 - lx * 0, sz = lx * 1 - ly * 0; { const l = Math.hypot(sx, sy, sz) || 1; sx /= l; sy /= l; sz /= l; } // side = cross(lD, up)
   const wind = U.uWind.value, on = wind > 1e-4 ? 1 : 0, gs = U.uGustScale.value, gsp = U.uGustSpeed.value, bendK = U.uBend.value;
   const gust = sstep(0.35, 0.9, wNoise(oX * gs - dx * t * gsp * gs, oZ * gs - dz * t * gsp * gs)) * U.uGust.value;
-  const limber = sstep(0.10, 0.24, amp), ripple = wNoise(oX / 1.3 - dx * t * gsp / 1.3 + 0.37, oZ / 1.3 - dz * t * gsp / 1.3 + 0.37);
+  const limber = U.uSteady.value > 0 ? U.uSteady.value - 1 : sstep(0.10, 0.24, amp), ripple = wNoise(oX / 1.3 - dx * t * gsp / 1.3 + 0.37, oZ / 1.3 - dz * t * gsp / 1.3 + 0.37);
   const strength = wind * Math.max(0, 0.65 + 0.2 * Math.sin(t * 0.31 + oX * 0.05) + gust + U.uGust.value * (ripple - 0.5) * (1.2 + (0.45 - 1.2) * limber) * 0.6);
   const cC = U.uCrownC.value, cR = U.uCrownR.value, out = new Float32Array(P.length);
   for (let i = 0, n = P.length / 3; i < n; i++) {
@@ -165,8 +170,8 @@ export function windPoseCPU(P, W, amp, t, M = null, inst = 0, body = 0, piv = nu
     const bend = on * wa * (strength * (0.8 + 0.6 * tremble) + osc * (0.4 + strength)) * 0.12 * bendK;
     const yR = y;
     if (piv && on) for (const [A, fl, fs] of [[piv.b, 0.085, 0.075], [piv.a, 0.04, 0.034]]) { // limbTurn (see the shader)
-      const s = 1 - A[i * 4 + 3]; if (s <= 0) continue;
-      const px = A[i * 4], py = A[i * 4 + 1], pz = A[i * 4 + 2], h = fract(Math.sin((px * 3.7 + py) * 127.1 + (pz * 3.7 + py) * 311.7) * 43758.5453), ow = h * 6.2831853 + ph - wb * 6.2831853, pc = 0.9 + 1.1 * fract(h * 7.3);
+      const w4 = A[i * 4 + 3], s = 1 - (w4 > 1.5 ? Math.max(0, Math.min(1, (w4 - 2 * Math.floor(w4 / 2) - 0.5) * 2)) : w4); if (s <= 0) continue;
+      const px = A[i * 4], py = A[i * 4 + 1], pz = A[i * 4 + 2], h = A[i * 4 + 3] > 1.5 ? (Math.floor(A[i * 4 + 3] / 2) - 1) / 1024 : limbTone(px, py, pz), ow = h * 6.2831853 + ph - wb * 6.2831853, pc = 0.9 + 1.1 * fract(h * 7.3);
       const le = 0.6 * Math.tanh((fl * bendK * strength * (0.75 + 0.35 * Math.sin(t * 0.9 + ow) + 0.6 * tremble)) / 0.6) * s, sw = 0.5 * Math.tanh((fs * bendK * (0.25 + strength) * (Math.sin(t * pc + ow * 3) + 0.45 * Math.sin(t * pc * 2.3 + ow * 5)) * 0.7) / 0.5) * s;
       const hl = Math.hypot(lx, lz) || 1, ax = lz / hl, az = -lx / hl, rx = x - px, ry = y - py, rz = z - pz, c = Math.cos(le), q = Math.sin(le), dt = (ax * rx + az * rz) * (1 - c);
       const ux = rx * c - az * ry * q + ax * dt, uy = ry * c + (az * rx - ax * rz) * q, uz = rz * c + ax * ry * q + az * dt, c2 = Math.cos(sw), q2 = Math.sin(sw);

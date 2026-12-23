@@ -1,5 +1,6 @@
 // Tree & foliage generation: space colonization or 3D L-system -> node graph -> tube mesh + leaf cards.
 // Wind data is baked per vertex as vec4 (see WIND_ENCODING).
+import { shrinkTree, creep, opening } from './growth.js';
 import { FRUIT_OF } from './fruit.js';
 import { sagLimbs } from './sag.js';
 import { agedTrunk, ageGirth, TRUNK_AGE } from './trunkage.js';
@@ -401,19 +402,20 @@ export function trellisMesh(tr, lod = 0) {
 
 // godot-vegetator idea: "interpolate" extra leaves between neighbouring leaf cards, so a sparse branch structure
 // still gets a dense, continuous canopy. Copies a card, moves it to a midpoint between it and a nearby card, spins it.
-export function interpolateLeaves(L, amount, seed = 1) {
+export function interpolateLeaves(L, amount, seed = 1, grown = null) { // grown: the same cards on the grown tree, which settle who fills the gap between whom
   const stride = L.cardStride || 4, nCards = Math.floor(L.position.length / 3 / stride);
   if (!nCards || amount <= 0) return L;
   const ipc = Math.round(L.index.length / nCards), add = Math.round(nCards * amount), rng = makeRng(seed * 97 + 3);
   const cen = new Float32Array(nCards * 3);
   for (let c = 0; c < nCards; c++) for (let v = 0; v < stride; v++) for (let q = 0; q < 3; q++) cen[c * 3 + q] += L.position[(c * stride + v) * 3 + q] / stride;
+  let ref = cen; if (grown?.length >= nCards * stride * 3) { ref = new Float32Array(nCards * 3); for (let c = 0; c < nCards; c++) for (let v = 0; v < stride; v++) for (let q = 0; q < 3; q++) ref[c * 3 + q] += grown[(c * stride + v) * 3 + q] / stride; }
   const cell = 0.25, grid = new Map(), key = (x, y, z) => `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
-  for (let c = 0; c < nCards; c++) { const k = key(cen[c * 3], cen[c * 3 + 1], cen[c * 3 + 2]); (grid.get(k) || grid.set(k, []).get(k)).push(c); }
+  for (let c = 0; c < nCards; c++) { const k = key(ref[c * 3], ref[c * 3 + 1], ref[c * 3 + 2]); (grid.get(k) || grid.set(k, []).get(k)).push(c); }
   const P = Array.from(L.position), N = Array.from(L.normal), U = Array.from(L.uv), W = Array.from(L.wind), Cc = Array.from(L.color), I = Array.from(L.index), E = L.elem ? Array.from(L.elem) : null;
   for (let n = 0; n < add; n++) {
-    const i = Math.floor(rng() * nCards), cx = cen[i * 3], cy = cen[i * 3 + 1], cz = cen[i * 3 + 2];
+    const i = Math.floor(rng() * nCards), rx = ref[i * 3], ry = ref[i * 3 + 1], rz = ref[i * 3 + 2], cx = cen[i * 3], cy = cen[i * 3 + 1], cz = cen[i * 3 + 2];
     let j = -1, bd = 1e9;
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) for (const c of grid.get(`${Math.floor(cx / cell) + dx},${Math.floor(cy / cell) + dy},${Math.floor(cz / cell) + dz}`) || []) { if (c === i) continue; const d = (cen[c * 3] - cx) ** 2 + (cen[c * 3 + 1] - cy) ** 2 + (cen[c * 3 + 2] - cz) ** 2; if (d < bd && rng() < 0.7) { bd = d; j = c; } }
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) for (const c of grid.get(`${Math.floor(rx / cell) + dx},${Math.floor(ry / cell) + dy},${Math.floor(rz / cell) + dz}`) || []) { if (c === i) continue; const d = (ref[c * 3] - rx) ** 2 + (ref[c * 3 + 1] - ry) ** 2 + (ref[c * 3 + 2] - rz) ** 2; if (d < bd && rng() < 0.7) { bd = d; j = c; } }
     if (j < 0) continue;
     const t = rng.range(0.35, 0.65), tx = (cen[j * 3] - cx) * t, ty = (cen[j * 3 + 1] - cy) * t, tz = (cen[j * 3 + 2] - cz) * t;
     const ang = rng.signed() * Math.PI, ca = Math.cos(ang), sa = Math.sin(ang), sc = rng.range(0.8, 1.05), base = P.length / 3;
@@ -483,8 +485,9 @@ function trunkForm(tk, seed) {
 export function meshTree(nodes, p, lod = 0) {
   const rng = makeRng(p.seed * 7 + 13);
   const r = computeRadii(nodes, p);
-  const chains = buildChains(nodes, r);
-  let H = 0.01; for (const n of nodes) H = Math.max(H, n.pos[1]);
+  const chains = buildChains(nodes, p.grow?.r0 || r);
+  /* v38: part-grown (core/growth.js): every fixed distance below shrinks with the plant, so the mesh keeps its structure */
+  let H = 0.01; for (const n of nodes) H = Math.max(H, n.pos[1]); const realH = H, gr = p.grow || null, gk = gr?.k ?? 1; if (gr) H = gr.H * gk;
   // crown centre for spherical leaf normals
   let cc = [0, 0, 0], cn = 0;
   for (const n of nodes) if (!n.children.length) { cc = v3.add(cc, n.pos); cn++; }
@@ -498,7 +501,7 @@ export function meshTree(nodes, p, lod = 0) {
   const woodBy = [0, 0, 0, 0, 0], woodSeg = new Array(12).fill(0); // triangles by branch level / by tube sides (stats)
   const simp = ((p.simplify || 4) * ([1.6, 3.2, 5.5, 8][lod] ?? 8) * Math.PI) / 180 / detail;
   const cullR = p.twigRadius * ((p.leafHang ? [1, 1.35, 1.9, 2.6].map((k) => k * (p.strandCull ?? 0)) : [p.cullTwigs ?? (leafy ? 1.12 : 0), 1.6, 2.2, 3.0])[lod] ?? 3.0) / Math.min(1.5, Math.max(0.6, detail)) * (p.canopy === 'clumps' || p.canopy === 'anime' ? 3 : 1); // clumped canopies hide the fine twigs
-  const tf = trunkForm(p.trunk, p.seed), finalR = new Float32Array(nodes.length);
+  const tf0 = trunkForm(p.trunk, p.seed), tf = tf0 && gr ? { ...tf0, radius: (y, top) => tf0.radius(y / gk, top / gk) * gr.r, shape: (y, a) => tf0.shape(y / gk, a), cavity: (y, a) => tf0.cavity(y / gk, a) } : tf0, finalR = new Float32Array(nodes.length);
   // v17: deadwood (dead limbs broken off part-way: no leaves, grey wood, nothing beyond the break), bark darkening
   // (hollows, dead wood) and the trunk's rings, kept for the ivy to climb on
   const drng = makeRng(p.seed * 5 + 3), removed = new Uint8Array(nodes.length), dead = new Uint8Array(nodes.length);
@@ -572,30 +575,30 @@ export function meshTree(nodes, p, lod = 0) {
       ids.length = cut + 1; for (let i = 1; i < ids.length; i++) dead[ids[i]] = 1; isDead = true;
     }
     // simplify: keep ends, branching points, bends
-    const keep = [];
+    const keep = [], NF = gr ? gr.full : nodes; // (v38: which rings a limb gets is settled on the full-grown tree)
     let skipped = 0;
     for (let i = 0; i < ids.length; i++) {
       const id = ids[i];
       if (i === 0 || i === ids.length - 1) { keep.push(i); continue; }
-      const dir = v3.norm(v3.sub(nodes[ids[i + 1]].pos, nodes[id].pos));
-      const prevKept = nodes[ids[keep[keep.length - 1]]].pos;
-      const dPrev = v3.norm(v3.sub(nodes[id].pos, prevKept));
+      const dir = v3.norm(v3.sub(NF[ids[i + 1]].pos, NF[id].pos));
+      const prevKept = NF[ids[keep[keep.length - 1]]].pos;
+      const dPrev = v3.norm(v3.sub(NF[id].pos, prevKept));
       const ang = Math.acos(Math.max(-1, Math.min(1, v3.dot(dir, dPrev))));
       // a ring where a side branch leaves — only for branches thick enough to see where they start (the rest sit within a hair of the simplified line)
-      const branching = lod === 0 && nodes[id].children.length > 1 && nodes[id].children.some((c) => c !== ids[i + 1] && r[c] > Math.max(1.6 * p.twigRadius, 0.3 * r[id]));
+      const branching = lod === 0 && nodes[id].children.length > 1 && nodes[id].children.some((c) => c !== ids[i + 1] && r[c] > Math.max(1.6 * p.twigRadius, 0.3 * r[id]) * (gr ? 1.0001 : 1));
       const lvA = ch.level >= 2 ? 1.6 : 1; // twigs keep fewer rings
-      if (ang > simp * lvA || skipped >= (lod ? 8 : 5) || branching || (ch.level === 0 && nodes[id].pos[1] < H * 0.08)) { keep.push(i); skipped = 0; } else skipped++;
+      if (ang > simp * lvA || skipped >= (lod ? 8 : 5) || branching || (ch.level === 0 && NF[id].pos[1] < (gr ? gr.H : H) * 0.08)) { keep.push(i); skipped = 0; } else skipped++;
     }
     const trunk = tf && (ch.level === 0 || ch.parentNode === 0); // thick-trunk chains (incl. extra stems from the root)
     let top = H; // where the crown starts on a trunk chain: its first branching node
-    if (trunk) for (const id of ch.nodes) if (nodes[id].children.length > 1 && nodes[id].pos[1] > 0.4) { top = nodes[id].pos[1]; break; }
-    let pts = [], rad = [], attr = [];
+    if (trunk) for (const id of ch.nodes) if (nodes[id].children.length > 1 && NF[id].pos[1] > 0.4) { top = NF[id].pos[1] * gk; break; }
+    let pts = [], rad = [], attr = [], whole = gr?.live ? [] : null; // whole: the same points on the full-grown tree
     const parentR = ch.parentNode >= 0 ? (finalR[ch.parentNode] || r[ch.parentNode]) : 0;
     keep.forEach((i, kk) => {
       const id = ids[i];
       let rr = (ch.parentNode >= 0 && i === 0) ? r[ch.nodes[0]] : r[id];
-      const y = nodes[id].pos[1];
-      if (trunk) rr = Math.max(rr, y <= top ? tf.radius(y, top) : tf.radius(top, top) * Math.exp(-(y - top) / Math.max(0.6, 0.12 * H)));
+      const y = NF[id].pos[1] * gk; // (a height on the grown tree, so a limb is as thick as it should be for its place)
+      if (trunk) rr = Math.max(rr, y <= top ? tf.radius(y, top) : tf.radius(top, top) * Math.exp(-(y - top) / Math.max(0.6 * gk, 0.12 * H)));
       else if (ch.level === 0) rr *= 1 + (p.flare || 0) * Math.pow(Math.max(0, 1 - y / (0.18 * H)), 2);
       else if (tf && ch.parentNode >= 0) { // main limbs: thicker toward the base, never thicker than 0.8 × where they leave
         const t = keep.length > 1 ? kk / (keep.length - 1) : 0;
@@ -606,7 +609,7 @@ export function meshTree(nodes, p, lod = 0) {
       }
       if (!(ch.parentNode >= 0 && i === 0)) rr *= (ch.level === 0 || trunk) ? (p.trunkScale ?? 1) * (tAge > 0 && !tf ? ageGirth(tAge) : 1) : Math.max(p.twigRadius / Math.max(1e-5, rr), (p.branchScale ?? 1) * (ch.level === 1 ? Math.sqrt(p.trunkScale ?? 1) : 1)); // v19 thickness controls (main limbs follow the trunk part-way)
       if (!(ch.parentNode >= 0 && i === 0)) finalR[id] = rr; // the joint node belongs to the parent chain
-      pts.push(nodes[id].pos);
+      pts.push(nodes[id].pos); whole?.push(NF[id].pos);
       rad.push(rr);
       const inf = info[id] || { g: gAttach };
       attr.push([Math.min(ch.level, 3) / 3, inf.g, phase]);
@@ -616,7 +619,7 @@ export function meshTree(nodes, p, lod = 0) {
     // v19 smooth stems (AMD's Hermite-spline stems): where a chain turns more than 12° at a point, add Catmull-Rom
     // points around it (2 per kinked segment at LOD0, 1 at LOD1) — gnarled limbs bend instead of kinking; straight
     // stretches get nothing, so it costs little
-    if ((p.splineStems ?? (p.mode === 'rec' || p.mode === 'wp')) && lod === 0 && !trunk && ch.level <= 2 && pts.length > 2) {
+    if (!gr?.live && (p.splineStems ?? (p.mode === 'rec' || p.mode === 'wp')) && lod === 0 && !trunk && ch.level <= 2 && pts.length > 2) {
       const P2 = [pts[0]], R2 = [rad[0]], A2 = [attr[0]], nIns = 1;
       const turn = (i) => i <= 0 || i >= pts.length - 1 ? 0 : Math.acos(Math.max(-1, Math.min(1, v3.dot(v3.norm(v3.sub(pts[i], pts[i - 1])), v3.norm(v3.sub(pts[i + 1], pts[i]))))));
       for (let i = 0; i < pts.length - 1; i++) {
@@ -630,7 +633,7 @@ export function meshTree(nodes, p, lod = 0) {
     }
     // the centreline a joined limb uses (no collar: the joint's band and smoothing take its place)
     const wb = weldOn && !trunk && ch.parentNode > 0 && ch.level > 0 && pts.length > 1 ? { pts: pts.slice(), rad: rad.slice(), attr: attr.slice() } : null;
-    const collar = p.collar ?? 0.7;
+    const collar = gr?.live ? 0 : p.collar ?? 0.7;
     if (!trunk && ch.parentNode >= 0 && collar > 0 && lod < 3 && rad.length > 1) {
       const pr = parentR, rb = rad[Math.min(1, rad.length - 1)];
       if (pr > rb * 1.25 && rb > p.twigRadius * 2.5) {
@@ -650,25 +653,25 @@ export function meshTree(nodes, p, lod = 0) {
         pts = P2; rad = R2; attr = A2;
       }
     }
-    if ((ch.level === 0 || trunk) && p.flatCut !== 'both') { pts.unshift(v3.add(pts[0], [0, trunk ? -0.25 : -0.08, 0])); rad.unshift(rad[0]); attr.unshift(attr[0]); }
+    if ((ch.level === 0 || trunk) && p.flatCut !== 'both') { pts.unshift(v3.add(pts[0], [0, (trunk ? -0.25 : -0.08) * gk, 0])); rad.unshift(rad[0]); attr.unshift(attr[0]); whole?.unshift(v3.add(whole[0], [0, trunk ? -0.25 : -0.08, 0])); }
     if (!(p.flatCut && (ch.level === 0 || trunk || nodes[ch.nodes[ch.nodes.length - 1]].cut))) { rad[rad.length - 1] *= isDead ? 0.8 : 0.35; if (wb) wb.rad[wb.rad.length - 1] *= isDead ? 0.8 : 0.35; } // broken stubs end blunt (v19 props: sawn ends stay full)
     if (trunk) { // finer rings up a shaped trunk (fins, lobes, swell need them)
-      const step = Math.max(0.06, Math.min(0.5, H / 52)) / Math.sqrt(detail) * ([1, 1.8, 3, 4][lod] ?? 4), P2 = [], R2 = [], A2 = [];
+      const step = Math.max(0.06 * gk, Math.min(0.5 * gk, H / 52)) / Math.sqrt(detail) * ([1, 1.8, 3, 4][lod] ?? 4), P2 = [], R2 = [], A2 = [];
       for (let i = 0; i < pts.length; i++) {
         P2.push(pts[i]); R2.push(rad[i]); A2.push(attr[i]);
         if (i === pts.length - 1) break;
-        const d = v3.dist(pts[i], pts[i + 1]), m = Math.floor(d / step);
+        const m = Math.floor((whole ? v3.dist(whole[i], whole[i + 1]) * gk : v3.dist(pts[i], pts[i + 1])) / step + 1e-7);
         for (let q = 1; q < m; q++) { const t = q / m; P2.push(v3.lerp(pts[i], pts[i + 1], t)); R2.push(rad[i] + (rad[i + 1] - rad[i]) * t); A2.push(attr[i]); }
       }
       pts = P2; rad = R2; attr = A2;
     }
     const aged = tAge > 0 && ch.level === 0 && !trunk && !p.flatCut && lod < 3;
     if (aged) { // rings enough to show the ribs and swellings, up to where the crown closes round the stem
-      const step = Math.max(0.08, H / (32 + 20 * tAge)) * ([1, 1.8, 3.2][lod] ?? 3), P2 = [], R2 = [], A2 = [];
-      for (let i = 0; i < pts.length; i++) { P2.push(pts[i]); R2.push(rad[i]); A2.push(attr[i]); if (i === pts.length - 1 || pts[i][1] > H * 0.62) continue; const m = Math.floor(v3.dist(pts[i], pts[i + 1]) / step); for (let q = 1; q < m; q++) { const t = q / m; P2.push(v3.lerp(pts[i], pts[i + 1], t)); R2.push(rad[i] + (rad[i + 1] - rad[i]) * t); A2.push(attr[i]); } }
+      const step = Math.max(0.08 * gk, H / (32 + 20 * tAge)) * ([1, 1.8, 3.2][lod] ?? 3), P2 = [], R2 = [], A2 = [];
+      for (let i = 0; i < pts.length; i++) { P2.push(pts[i]); R2.push(rad[i]); A2.push(attr[i]); if (i === pts.length - 1 || (whole ? whole[i][1] * gk : pts[i][1]) > H * 0.62) continue; const m = Math.floor((whole ? v3.dist(whole[i], whole[i + 1]) * gk : v3.dist(pts[i], pts[i + 1])) / step + 1e-7); for (let q = 1; q < m; q++) { const t = q / m; P2.push(v3.lerp(pts[i], pts[i + 1], t)); R2.push(rad[i] + (rad[i + 1] - rad[i]) * t); A2.push(attr[i]); } }
       pts = P2; rad = R2; attr = A2;
     }
-    const dedupe = (o) => { const keepI = [0]; for (let i = 1; i < o.pts.length; i++) if (v3.dist(o.pts[i], o.pts[keepI[keepI.length - 1]]) > 1e-4) keepI.push(i); if (keepI.length < o.pts.length) { o.pts = keepI.map((i) => o.pts[i]); o.rad = keepI.map((i) => o.rad[i]); o.attr = keepI.map((i) => o.attr[i]); } return o; }; // no zero-length pieces (bad normals)
+    const dedupe = (o) => { const keepI = [0]; for (let i = 1; i < o.pts.length; i++) if (v3.dist(o.pts[i], o.pts[keepI[keepI.length - 1]]) > 1e-4 * (gr ? 0.02 : 1)) keepI.push(i); if (keepI.length < o.pts.length) { o.pts = keepI.map((i) => o.pts[i]); o.rad = keepI.map((i) => o.rad[i]); o.attr = keepI.map((i) => o.attr[i]); } return o; }; // no zero-length pieces (bad normals)
     ({ pts, rad, attr } = dedupe({ pts, rad, attr }));
     if (pts.length < 2) continue;
     if (wb) dedupe(wb);
@@ -701,8 +704,8 @@ export function meshTree(nodes, p, lod = 0) {
       attr = attr.map((a, i) => [pa[0] + (a[0] - pa[0]) * Math.min(1, i / 3), a[1], pa[0] > 0 ? pa[2] : a[2]]);
     }
     let old = null; if (pr.aged || (trunk && tAge > TRUNK_AGE && ch.level === 0)) { // v35 where its limbs leave, in the tube's own frame
-      const F = tubeFrames(pts), limbs = []; for (let k = 0; k < chains.length; k++) { const q = chains[k]; if (!prep[k] || q.parentNode < 0 || nodeChain[q.parentNode] !== ci) continue; const at = nodes[q.parentNode].pos, d = v3.norm(v3.sub(nodes[q.nodes[Math.min(1, q.nodes.length - 1)]].pos, at)); let b = 0, bd = Infinity; for (let i = 0; i < pts.length; i++) { const e = v3.dist(pts[i], at); if (e < bd) { bd = e; b = i; } } const s = Math.min(0.8, prep[k].rad[Math.min(1, prep[k].rad.length - 1)] / Math.max(1e-4, rad[b])); if (s > 0.12) limbs.push({ y: at[1], a: Math.atan2(v3.dot(d, F.B[b]), v3.dot(d, F.N[b])), s }); }
-      old = agedTrunk(trunk ? tAge - TRUNK_AGE : tAge, p.seed, H, limbs);
+      const F = tubeFrames(pts), limbs = []; for (let k = 0; k < chains.length; k++) { const q = chains[k]; if (!prep[k] || q.parentNode < 0 || nodeChain[q.parentNode] !== ci) continue; const at = nodes[q.parentNode].pos, d = v3.norm(v3.sub(nodes[q.nodes[Math.min(1, q.nodes.length - 1)]].pos, at)); let b = 0, bd = Infinity; for (let i = 0; i < pts.length; i++) { const e = v3.dist(pts[i], at); if (e < bd) { bd = e; b = i; } } const s = Math.min(0.8, prep[k].rad[Math.min(1, prep[k].rad.length - 1)] / Math.max(1e-4, rad[b])); if (s > 0.12) limbs.push({ y: at[1] / gk, a: Math.atan2(v3.dot(d, F.B[b]), v3.dot(d, F.N[b])), s }); }
+      old = agedTrunk(trunk ? tAge - TRUNK_AGE : tAge, p.seed, H / gk, limbs); if (gr) { const f = old; old = (y, a) => 1 + (f(y / gk, a) - 1) * gr.old; }
     }
     const shapeY = trunk ? (old ? (y, a) => tf.shape(y, a) * old(y, a) : (y, a) => tf.shape(y, a)) : old;
     const before = bark.idx.n, v0 = bark.vcount;
@@ -762,7 +765,7 @@ export function meshTree(nodes, p, lod = 0) {
   // painted shoots per atlas cell (the cells tile end to end; cell 3 is the ragged end). _WIND.r runs 0 at the twig to
   // 0.86 at the tip, which is what the wind swings it by (uBody 4).
   function hangStrands() {
-    const srng = makeRng(p.seed * 13 + 5), grow = [1, 1.5, 2.1, 2.8][lod] ?? 2.8, L0 = p.strandLen ?? 2.4, W0 = (p.strandWidth ?? 0.36) * grow, cellT = (p.strandCell ?? 0.8) * grow, keep = Math.min(1, p.leafDensity * densMul), DOWN = [0, -1, 0];
+    const srng = makeRng(p.seed * 13 + 5), gl = gr?.leaf ?? 1, grow = [1, 1.5, 2.1, 2.8][lod] ?? 2.8, L0 = p.strandLen ?? 2.4, W0 = (p.strandWidth ?? 0.36) * grow * gl, cellT = (p.strandCell ?? 0.8) * grow, keep = Math.min(1, p.leafDensity * densMul), DOWN = [0, -1, 0];
     for (let i = 1; i < nodes.length; i++) {
       const n = nodes[i]; if (n.stem || removed[i] || dead[i]) continue; // strands stay where the twig under them is too thin to draw: they cover the gap
       const terminal = !n.children.length || n.leaf; if (!(terminal || r[i] < p.leafMaxRadius)) continue;
@@ -772,13 +775,13 @@ export function meshTree(nodes, p, lod = 0) {
         if (R[0] > keep * (terminal ? 1.5 : 1)) continue;
         const yaw = i * GOLD + k * 2.4 + R[1], side = [Math.cos(yaw), 0, Math.sin(yaw)];
         const d0 = v3.norm(v3.add(v3.add(v3.mul(t, 0.5), v3.mul(v3.norm(v3.add(side, v3.mul(hz, 0.6))), 0.9)), [0, 0.45, 0])), dn = v3.norm(v3.add(DOWN, v3.mul(side, 0.06 + 0.08 * R[2])));
-        const len = Math.min(L0 * (0.45 + 0.75 * R[3]), n.pos[1] - (p.strandClear ?? 0.35) - 0.5 * R[4]); if (len < 0.3) continue;
-        const nC = Math.max(1, Math.round(len / cellT)), cl = len / nC, first = cards, tint = [srng.signed() * (p.leafTintVar ?? 0.25), srng.range(0.66, 1.12), false], ph = (inf.phase + R[5] * 0.35) % 1;
+        const len1 = Math.min(L0 * (0.45 + 0.75 * R[3]), (gr ? gr.full[i] : n).pos[1] - (p.strandClear ?? 0.35) - 0.5 * R[4]); if (len1 < 0.3) continue; const open = gr ? opening(gr.g, i * 16 + k, p.seed) : 1, len = gr ? Math.min(len1 * gl * open, Math.max(0.01, n.pos[1] - ((p.strandClear ?? 0.35) + 0.5 * R[4]) * gk)) : len1; /* (off the ground at every age) */
+        const nC = Math.max(1, Math.round(len1 / cellT)), cl = len / nC, first = cards, tint = [srng.signed() * (p.leafTintVar ?? 0.25), srng.range(0.66, 1.12), false], ph = (inf.phase + R[5] * 0.35) % 1;
         const cuts = lod ? [0] : [0, 0.5]; for (let c = 1; c < nC; c++) cuts.push(c); if (!lod && nC === 1) cuts.push(0.75); cuts.push(nC);
         const rt0 = v3.rot(v3.norm(v3.cross(DOWN, hz)), DOWN, (R[6] - 0.5) * 2.2), tw = (R[2] - 0.5) * 1.1, rows = []; let q = n.pos;
         cuts.forEach((c, j) => { // the ribbon's edge points, shared by the cards either side of a cut
-          if (j) { const mid = ((c + cuts[j - 1]) / 2) * cl, b = Math.min(1, mid / Math.min(0.75, len * 0.6)), d = v3.norm(v3.lerp(d0, dn, b * b * (3 - 2 * b))); q = v3.add(q, v3.mul(d, (c - cuts[j - 1]) * cl)); }
-          const rt = v3.rot(rt0, DOWN, tw * c / nC), w = W0 * (c === 0 ? 0.3 : 1), f = c / nC; let fn = v3.cross(rt, DOWN); if (v3.dot(fn, hz) < 0) fn = v3.mul(fn, -1);
+          if (j) { const mid = ((c + cuts[j - 1]) / 2) * cl, b = Math.min(1, mid / Math.min(0.75 * gl, len * 0.6)), d = v3.norm(v3.lerp(d0, dn, b * b * (3 - 2 * b))); q = v3.add(q, v3.mul(d, (c - cuts[j - 1]) * cl)); }
+          const rt = v3.rot(rt0, DOWN, tw * c / nC), w = W0 * open ** 0.5 * (c === 0 ? 0.3 : 1), f = c / nC; let fn = v3.cross(rt, DOWN); if (v3.dot(fn, hz) < 0) fn = v3.mul(fn, -1);
           rows.push([v3.add(q, v3.mul(rt, -w / 2)), v3.add(q, v3.mul(rt, w / 2)), v3.norm(v3.lerp(fn, v3.norm(v3.add(hz, [0, 0.55 - 0.45 * f, 0])), p.normalBlend ?? 0.7)), f]);
         });
         const pick = Math.floor(R[1] * 97);
@@ -805,7 +808,7 @@ export function meshTree(nodes, p, lod = 0) {
       const perN = n.leafN ?? per;
       for (let k = 0; k < perN; k++) {
         if (rng() > p.leafDensity * densMul * (terminal ? 1.6 : 1)) continue;
-        const s = p.leafSize * rng.range(0.75, 1.25) * sizeMul * (n.leafK ?? 1), w = s * aspect;
+        const s1 = p.leafSize * rng.range(0.75, 1.25) * sizeMul * (n.leafK ?? 1);
         const side = v3.rot(basePerp, t, i * GOLD + (k * Math.PI * 2) / perN + rng.signed() * 0.3);
         let up = v3.norm(v3.add(v3.add(v3.mul(t, Math.cos(leafAng)), v3.mul(side, Math.sin(leafAng))), [rng.signed() * 0.15, -(p.leafDroop || 0) + rng.signed() * 0.1, rng.signed() * 0.15]));
         if (p.cardOut) up = v3.norm(v3.lerp(up, v3.norm(v3.add(out, [0, 0.35, 0])), p.cardOut)); // branch cards: spread over the crown surface, pointing out
@@ -816,6 +819,7 @@ export function meshTree(nodes, p, lod = 0) {
         const flower = (p.flowerRatio || 0) > 0 && rng() < p.flowerRatio;
         const variant = flower ? 3 : Math.floor(rng() * ((p.flowerRatio || 0) > 0 ? 3 : 4));
         const [cu, cv] = cell(variant);
+        const s = gr ? s1 * opening(gr.g, i * 16 + k, p.seed, flower && p.flowerRatio < 0.9) : s1, w = s * aspect; // v38 a young tree's leaves open one by one
         const ph = (inf.phase + rng() * 0.1) % 1;
         const base0 = v3.add(n.pos, v3.mul(up, s * 0.04));
         for (const rt of quads) {
@@ -849,20 +853,20 @@ export function meshTree(nodes, p, lod = 0) {
   // and pulled to the ground, wandering, and split into thinner side roots (`rootSplits`), rigid -----
   const nRoots = Math.round((p.roots ?? 0) * ([1, 0.75, 0.5, 0.5][lod] ?? 0.5));
   if (nRoots > 0 && trunkRings) {
-    const rr0 = (tf ? tf.radius(0, H) : trunkRings.rad[1] || 0.1) * 0.42, reach = p.rootReach ?? 2.5, rrng = makeRng(p.seed * 11 + 9);
-    const splits = (p.rootSplits ?? 0.6) * (lod >= 2 ? 0.4 : 1), stepL = 0.25 * ([1, 1.6, 2.4, 3][lod] ?? 3);
-    const root = (start, a, len, R0, depth) => {
-      const n = Math.max(3, Math.round(len / stepL)), pts = [start], rad = [R0];
+    const rr0 = (tf ? tf.radius(0, H) : trunkRings.rad[1] || 0.1) * 0.42, rk = gr?.r ?? 1, reach = (p.rootReach ?? 2.5) * rk, rrng = makeRng(p.seed * 11 + 9);
+    const splits = (p.rootSplits ?? 0.6) * (lod >= 2 ? 0.4 : 1), stepL = 0.25 * rk * ([1, 1.6, 2.4, 3][lod] ?? 3);
+    const root = (start, a, len, R0, depth, len0 = len) => {
+      const n = Math.max(3, Math.round((gr ? len0 : len) / (gr ? stepL / rk : stepL))), pts = [start], rad = [R0];
       let ang = a, y = start[1];
       for (let i = 1; i <= n; i++) {
-        const t = i / n, R = R0 * Math.pow(1 - t, 1.3) + 0.01;
+        const t = i / n, R = R0 * Math.pow(1 - t, 1.3) + 0.01 * rk;
         ang += rrng.signed() * 0.14;
         y += (R * 0.25 - y) * 0.45; // ground attraction: settle to a quarter of the radius above the soil (rest sunk)
         const q = pts[i - 1], L = len / n;
-        pts.push([q[0] + Math.cos(ang) * L, y + 0.03 * Math.sin(t * 9 + depth * 2 + a), q[2] + Math.sin(ang) * L]); rad.push(R);
+        pts.push([q[0] + Math.cos(ang) * L, y + 0.03 * rk * Math.sin(t * 9 + depth * 2 + a), q[2] + Math.sin(ang) * L]); rad.push(R);
         if (depth < 2 && i > 1 && i < n - 1 && rrng() < splits / n * 2.2) { // side root
           const side = rrng() < 0.5 ? -1 : 1;
-          root(pts[i], ang + side * rrng.range(0.45, 0.95), len * (1 - t) * rrng.range(0.45, 0.75), R * 0.72, depth + 1);
+          const yaw = ang + side * rrng.range(0.45, 0.95), share = (1 - t) * rrng.range(0.45, 0.75); root(pts[i], yaw, len * share, R * 0.72, depth + 1, len0 * share);
         }
       }
       const segs = Math.max(4, Math.round(7 * segMul * (depth ? 0.7 : 1))); // roots lie half in the soil: 7 sides is plenty
@@ -872,7 +876,7 @@ export function meshTree(nodes, p, lod = 0) {
     };
     for (let k = 0; k < nRoots; k++) {
       const a0 = (2 * Math.PI * (k + rrng.range(-0.3, 0.3))) / nRoots, len = reach * rrng.range(0.6, 1.1);
-      root([Math.cos(a0) * rr0 * 0.3, rr0 * 0.6, Math.sin(a0) * rr0 * 0.3], a0, len + rr0 * 1.2, rr0, 0);
+      root([Math.cos(a0) * rr0 * 0.3, rr0 * 0.6, Math.sin(a0) * rr0 * 0.3], a0, len + rr0 * 1.2, rr0, 0, (len + rr0 * 1.2) / rk);
     }
   }
   // ----- ivy climbing the trunk (v17): vines walk over the trunk's own surface rings -----
@@ -887,7 +891,9 @@ export function meshTree(nodes, p, lod = 0) {
       return { pos: v3.add(pos, v3.mul(n, 0.02)), n };
     };
     const topY = Math.min(T.pts[nR - 1][1], (p.ivy.height ?? 0.6) * H);
-    const iv = growIvy(surf, { seed: p.seed, vines: p.ivy.vines ?? 6, height: topY, y0: 0.02, uWrap: Math.PI * 2, du: (y) => 1 / Math.max(0.15, (tf ? tf.radius(y, H) : 0.3)), density: p.ivy.density ?? 22, leafSize: p.ivy.leafSize ?? 0.16, lod });
+    const W = gr?.whole?.(lod), axis = (y) => { const Q = W.axis; let i = 0; while (i < Q.length - 2 && Q[i + 1][1] < y) i++; const t = Math.max(0, Math.min(1, (y - Q[i][1]) / Math.max(1e-6, Q[i + 1][1] - Q[i][1]))); return [Q[i][0] + (Q[i + 1][0] - Q[i][0]) * t, y, Q[i][2] + (Q[i + 1][2] - Q[i][2]) * t]; };
+    const iv = W ? creep(W.iv, gr.ivy, W.ivyTop, (q) => { const c = axis(q[1]); return [c[0] * gk + (q[0] - c[0]) * gr.r, c[1] * gk, c[2] * gk + (q[2] - c[2]) * gr.r]; }, gk) : growIvy(surf, { seed: p.seed, vines: p.ivy.vines ?? 6, height: topY, y0: 0.02, uWrap: Math.PI * 2, du: (y) => 1 / Math.max(0.15, (tf ? tf.radius(y, H) : 0.3)), density: p.ivy.density ?? 22, leafSize: p.ivy.leafSize ?? 0.16, lod });
+    if (gr?.keep) Object.assign(gr.keep, { iv, axis: T.pts.map((q) => q.slice()), ivyTop: topY });
     for (const st of iv.stems) { // v23: 3 sides and every second point (the end kept) — the stems are finger-thick and lie on the bark
       const pp = st.pts.filter((_, k) => k % 2 === 0 || k === st.pts.length - 1); if (pp.length < 2) continue;
       const b = bark.idx.n; tubeMesh(bark, pp, pp.map((_, k) => st.r * (1 - 0.6 * k / pp.length)), 3, () => [0, 0, 0], 1, texWorld); tris += (bark.idx.n - b) / 3; }
@@ -913,14 +919,14 @@ export function meshTree(nodes, p, lod = 0) {
     // wind order check: flip if the fan faces inward
     for (let t = 0; t < cut.index.length; t += 3) { const [i, j, k] = [cut.index[t], cut.index[t + 1], cut.index[t + 2]], P = cut.position, pa = [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]], fn = v3.cross(v3.sub([P[j * 3], P[j * 3 + 1], P[j * 3 + 2]], pa), v3.sub([P[k * 3], P[k * 3 + 1], P[k * 3 + 2]], pa)); if (v3.dot(fn, [cut.normal[i * 3], cut.normal[i * 3 + 1], cut.normal[i * 3 + 2]]) < 0) { cut.index[t + 1] = k; cut.index[t + 2] = j; } }
   }
-  const barkOut = finish(bark, H);
+  const barkOut = finish(bark, realH);
   barkOut.dark = { ranges: darkRanges, verts: darkV };
-  const leafOut = finish(leaves, H);
+  const leafOut = finish(leaves, realH);
   leafOut.cardStride = p.leafHang ? 4 : stride; if (strandOf.length) leafOut.strandOf = strandOf;
   const age = barkAge(barkOut, skeleton, pivots, tf); if (tAge > 0 && tAge < TRUNK_AGE) { const add = 0.9 * (1 - tAge / TRUNK_AGE); for (let i = 0; i < age.length; i++) age[i] = Math.max(age[i], add); } // a sapling's trunk still wears its smooth young bark
-  bakeColors(barkOut, leafOut, leafVar, p, H, aoSamples, age, jointsAt);
+  bakeColors(barkOut, leafOut, leafVar, p, realH, aoSamples, age, jointsAt);
   const fill = (p.leafHang ? 0 : p.leafFill ?? 0) * (lod === 0 ? 1 : lod === 1 ? 0.5 : 0);
-  const leavesF = fill > 0 ? Object.assign(interpolateLeaves(leafOut, fill, p.seed), { cardStride: stride }) : leafOut;
+  const leavesF = fill > 0 ? Object.assign(interpolateLeaves(leafOut, fill, p.seed, gr?.g < 1 && gr.whole ? gr.whole(lod).leaves.position : null), { cardStride: stride }) : leafOut;
   if (fill > 0) cards = Math.floor(leavesF.position.length / 3 / stride);
   barkOut.extra = { bage: [age, 1] };
   if (p.canopy !== 'clumps' && p.canopy !== 'anime' && p.canopy !== 'puff') { // v25 true limb rotation: which two limbs carry each vertex, and how far out on them
@@ -930,7 +936,7 @@ export function meshTree(nodes, p, lod = 0) {
   let ivy = null;
   if (ivyOut && ivyOut.vcount) { ivy = finish(ivyOut, H); const n = ivy.position.length / 3, c = new Float32Array(n * 3), ir = makeRng(p.seed + 77); for (let q = 0; q < n / 4; q++) { const k = ir.range(0.72, 1.0), t = ir.signed() * 0.08; for (let v = 0; v < 4; v++) { const o = (q * 4 + v) * 3; c[o] = Math.min(1, k * (1 + t)); c[o + 1] = k; c[o + 2] = Math.min(1, k * (1 - t)); } } ivy.color = c; ivy.cardStride = 4; }
   return {
-    bark: barkOut, leaves: leavesF, height: H, crownCenter: cc, ivy, skeleton, pivots, cut, jointsAt, jointLog, woodBy, woodSeg,
+    bark: barkOut, leaves: leavesF, height: realH, crownCenter: cc, ivy, skeleton, pivots, cut, jointsAt, jointLog, woodBy, woodSeg,
     stats: { nodes: nodes.length, chains: chainCount, barkTris: tris, joints: welded, leafCards: cards, leafTris: leaves.idx.n / 3 },
   };
 }
@@ -1157,7 +1163,8 @@ export const BUSH_PRESETS = ['Rounded shrub', 'Boxwood hedge', 'Flowering bush',
 // ---- ivy wall (v17, Bushes → mode 'wall'): vines over a vertical wall plane (x across, y up, wall face at z = 0) ----
 export function generateWallIvy(p, lod = 0) {
   const W = p.wallWidth ?? 3, Hh = p.wallHeight ?? 2.4, bark = newOut(), leaves = newOut();
-  const iv = growIvy((u, y) => ({ pos: [u, y, 0.015], n: [0, 0, 1] }), { seed: p.seed, vines: p.vines ?? 7, height: Hh * (p.cover ?? 0.85), y0: 0.02, uSpan: [-W / 2, W / 2], density: p.density ?? 26, leafSize: p.leafSize ?? 0.15, side: p.side ?? 1.4, branch: p.branch ?? 0.5, lod });
+  let iv = growIvy((u, y) => ({ pos: [u, y, 0.015], n: [0, 0, 1] }), { seed: p.seed, vines: p.vines ?? 7, height: Hh * (p.cover ?? 0.85), y0: 0.02, uSpan: [-W / 2, W / 2], density: p.density ?? 26, leafSize: p.leafSize ?? 0.15, side: p.side ?? 1.4, branch: p.branch ?? 0.5, lod });
+  if (p.growth < 1) iv = creep(iv, p.growth, Hh * (p.cover ?? 0.85)); // v38
   for (const st of iv.stems) tubeMesh(bark, st.pts, st.pts.map((_, k) => st.r * (1 - 0.6 * k / st.pts.length)), 4, () => [0.5, 0.1, 0], 1, 0.3);
   ivyLeafQuads(leaves, iv.leaves, Hh, 0.1);
   const b = finish(bark, Hh), l = finish(leaves, Hh);
@@ -1185,6 +1192,27 @@ export function growTree(p) {
   const nodes = p.mode === 'ls' ? growLSystem(p) : p.mode === 'rec' ? growRecursive(p) : p.mode === 'whorl' ? growWhorl(p) : p.mode === 'wp' ? growWeberPenn(p) : growSpaceColonization(p);
   if (p.mode === 'whorl' || p.trellis?.on || !nodes?.length) return nodes; // v34 (the whorled spruce has its own droop)
   return sagLimbs(nodes, computeRadii(nodes, p), p.sag ?? 0.4);
+}
+/** How each node's wood grows (v38): its branch level (stems that rise straight from the root count as trunks), and for a
+ *  trunk how much of a leader it still is, 1 … 0. Where a trunk forks into equals, or leans away into the crown, the piece
+ *  called "trunk" is only one limb of many and has to grow like the others, or it sticks out of the young tree. */
+export function nodeLevels(nodes, p) {
+  const r = computeRadii(nodes, p), L = new Uint8Array(nodes.length), root = new Uint8Array(nodes.length), lead = new Float32Array(nodes.length).fill(1);
+  for (const c of buildChains(nodes, r).sort((a, b) => a.level - b.level)) {
+    const up = c.parentNode, stem = up <= 0, base = stem ? 0 : root[up] ? Math.max(1, c.level - 1) : c.level; for (const n of c.nodes) { L[n] = Math.min(3, base); root[n] = up < 0 ? 0 : stem ? 1 : root[up]; }
+    if (!stem) continue; const tip = nodes[c.nodes[c.nodes.length - 1]].pos; let w = 1, forked = false;
+    c.nodes.forEach((n, i) => {
+      lead[n] = w; const next = c.nodes[i + 1], ch = nodes[n].children; if (next === undefined || ch.length < 2 || n === 0) return;
+      let side = 0; for (const q of ch) if (q !== next) side = Math.max(side, r[q]); if (!forked && side > 0.2 * r[next]) { forked = true; w *= ss01(0.6, 0.9, v3.norm(v3.sub(tip, nodes[n].pos))[1]); }
+      w *= 1 - ss01(0.5, 0.8, side / Math.max(1e-6, r[next]));
+    });
+  }
+  return { L, lead };
+}
+/** A full-grown tree's nodes → the tree at growth g, ready for meshTree. memo: kept by the caller for as long as the tree is the same. */
+export function growStage(nodes, p, g, live = false, memo = {}) {
+  memo.level ??= nodeLevels(nodes, p); memo.r0 ??= computeRadii(nodes, p); const S = shrinkTree(nodes, p, g, memo.level, live), full = shrinkTree(nodes, p, 1, memo.level, live); full.p.grow.keep = {}; S.p.grow.r0 = full.p.grow.r0 = memo.r0; /* limbs keep the order of thickness they end up with */
+  S.p.grow.whole = (lod) => ((memo.mesh ??= {})[lod] ??= { ...meshTree(full.nodes, full.p, lod), ...full.p.grow.keep }); if (S.p.fruit) S.p.fruit.whole = () => S.p.grow.whole(0).leaves; return S; // the grown tree: fruit and ivy keep the places they will have on it
 }
 export const generateTree = (p, lod = 0) => meshTree(growTree(p), p, lod);
 

@@ -6,7 +6,7 @@ import { $, el, busy, toast, builder, slug } from './dom.js';
 import { state } from './state.js';
 import { windU, WIND_UNIFORMS, WIND_FUNCS, WIND_GLSL, FOL_FRAG, PARALLAX_GLSL, windPoseCPU } from './shading.js';
 import { toGeometry, vertCount, trisOf, bakePatch } from './geometry.js';
-import { spriteOpt, bakeSprite, spriteKey, OCTA_GLSL } from './bake.js';
+import { byVariant, spriteOpt, bakeSprite, spriteKey, OCTA_GLSL } from './bake.js';
 import { ensureLods, refreshLodButtons, updateStats, LOD_SCREEN } from './view.js';
 import { bakeClose, CLOSE_GLSL } from './leafclose.js';
 import { packGLB } from './packglb.js';
@@ -32,7 +32,7 @@ function exportMaterial(m) {
 }
 // v19: COLOR_0 = baked AO (default) | our _WIND | Unity-style wind colours; TEXCOORD_1 = Pivot Painter element texel
 function geomFor(a, p) {
-  const drop = (k) => (k.startsWith('piv') && !opt.limbPivots) || (k === 'leafc' && !opt.closeUp), src = !Object.keys(p.geom.extra || {}).some(drop) ? p.geom : { ...p.geom, extra: Object.fromEntries(Object.entries(p.geom.extra).filter(([k]) => !drop(k))) };
+  const drop = (k) => (k.startsWith('piv') && !opt.limbPivots) || (k === 'leafc' && !opt.closeUp) || k === 'hroot', src = !Object.keys(p.geom.extra || {}).some(drop) ? p.geom : { ...p.geom, extra: Object.fromEntries(Object.entries(p.geom.extra).filter(([k]) => !drop(k))) };
   const geo = toGeometry(src, { full: true, windAsColor: opt.colorData === 'wind' && !!p.geom.wind });
   if (opt.colorData === 'unity' && a.pivots && p.geom.wind) geo.setAttribute('color', new THREE.BufferAttribute(unityWindColors(p.geom, a.pivots, p.role === 'cards'), 4));
   if (opt.pivotPainter && a.pp) { const n = p.geom.position.length / 3, uv = new Float32Array(n * 2), E = p.geom.elem; for (let v = 0; v < n; v++) { const [u, w] = a.pp.uvOf(E ? E[v] | 0 : 0); uv[v * 2] = u; uv[v * 2 + 1] = w; } geo.setAttribute('uv1', new THREE.BufferAttribute(uv, 2)); }
@@ -112,8 +112,9 @@ export async function exportAsset() {
     const lodIdx = a.lods.map((_, i) => i);
     a.pp = opt.pivotPainter && a.pivots ? pivotData(a.pivots) : null;
     loopBaked = false;
+    await Promise.all(parallaxMaterials(a).map((m) => m.userData.pom.ready).filter(Boolean)); // the full-size skins and bark, before anything is written
     const files = [{ name: `${name}.glb`, data: await glbOf(sceneFor({ ...a, name }, lodIdx)) }];
-    if (a.extraFiles) try { files.push(...await a.extraFiles(name)); } catch (e) { toast(`Extra export files skipped: ${e.message}`, true); } // v20: e.g. the alien tab's _alive.glb
+    if (a.extraFiles) try { files.push(...await a.extraFiles(name)); } catch (e) { console.error(e); toast(`Extra export files skipped: ${e.message}`, true); } // v20: e.g. the alien tab's _alive.glb
     if (opt.splitLods && lodIdx.length > 1) for (const i of lodIdx) files.push({ name: `${name}_LOD${i}.glb`, data: await glbOf(sceneFor({ ...a, name }, [i])) });
     if (spriteOpt.view) {
       if (!a.sprite || a.sprite.key !== spriteKey(a)) a.sprite = bakeSprite(a);
@@ -133,11 +134,11 @@ export async function exportAsset() {
       info: a.info,
     };
     if (a.flowers) {
-      manifest.instancing = { file: 'instances.json', variants: a.lods[0].map((p) => `${name}_${p.name}_LOD0`), note: 'Each variant mesh sits at the origin. Draw it instanced with the transforms/tints in instances.json (tint multiplies COLOR_0).' };
-      const inst = { units: 'metres', up: '+Y', variants: a.lods[0].map((p, k) => ({ index: k, nodes: lodIdx.map((i) => `${name}_${p.name}_LOD${i}`), ...p.variant })), ...(a.tile ? { tile: a.tile } : {}), instances: a.flowers.instances.map((it) => ({ variant: it.variant, position: [+it.x.toFixed(4), 0, +it.z.toFixed(4)], rotationY: +it.yaw.toFixed(4), scale: +it.scale.toFixed(4), tint: it.tint.map((c) => +c.toFixed(3)) })) };
+      manifest.instancing = { file: 'instances.json', variants: byVariant(a.lods[0]).map(([p]) => `${name}_${p.name}_LOD0`), note: 'Each variant mesh sits at the origin. Draw it instanced with the transforms/tints in instances.json (tint multiplies COLOR_0).' };
+      const inst = { units: 'metres', up: '+Y', variants: byVariant(a.lods[0]).map(([p, ...more], k) => ({ index: k, nodes: lodIdx.map((i) => `${name}_${p.name}_LOD${i}`), ...(more.length ? { fruit: more.map((q) => ({ name: q.name, nodes: lodIdx.filter((i) => a.lods[i].some((z) => z.name === q.name)).map((i) => `${name}_${q.name}_LOD${i}`) })) } : {}), ...p.variant })), ...(a.tile ? { tile: a.tile } : {}), instances: a.flowers.instances.map((it) => ({ variant: it.variant, position: [+it.x.toFixed(4), 0, +it.z.toFixed(4)], rotationY: +it.yaw.toFixed(4), scale: +it.scale.toFixed(4), tint: it.tint.map((c) => +c.toFixed(3)) })) };
       files.push({ name: 'instances.json', data: JSON.stringify(inst, null, 1) });
       if (opt.bakePatch) {
-        const mesh = new THREE.Mesh(toGeometry(bakePatch(a, 0), { windAsColor: false }), exportMaterial(a.lods[0][0].materials)); mesh.name = `${name}_patch`;
+        const mesh = new THREE.Group(); mesh.name = `${name}_patch`; for (const m of new Set(a.lods[0].filter((p) => p.instances).map((p) => p.materials))) { const q = new THREE.Mesh(toGeometry(bakePatch({ lods: [a.lods[0].filter((p) => p.materials === m && p.instances)] }, 0), { windAsColor: false }), exportMaterial(m)); q.name = `${name}_patch_${m.name}`; mesh.add(q); }
         files.push({ name: `${name}_patch.glb`, data: await glbOf(mesh) });
       }
     }
@@ -157,7 +158,7 @@ export async function exportAsset() {
     // v17 leaf maps: translucency PNG per leaf material (normal maps travel inside the GLB)
     const leafMats = new Set(); for (const p of a.lods.flat()) for (const m of [].concat(p.materials)) if (m?.userData?.leafMaps) leafMats.add(m);
     if (opt.closeUp) for (const m of leafMats) if (m.userData.closeUp) { // v27 close-up leaves: the sharp atlas, the leaf coordinates and one leaf's surface
-      const q = bakeClose(m.userData.closeUp), f = (k) => `textures/${name}_${m.name}_${k}.png`; m.userData.closeUp.canvases = null;
+      const q = await bakeClose(m.userData.closeUp), f = (k) => `textures/${name}_${m.name}_${k}.png`;
       files.push({ name: f('closeup'), data: await pngOf(q.atlas) }, { name: f('leafcoords'), data: await pngOf(q.coords) }, { name: f('leafdetail'), data: await pngOf(q.detail) });
       (manifest.closeUpLeaves ??= []).push({ material: m.name, closeup: f('closeup'), leafcoords: f('leafcoords'), leafdetail: f('leafdetail'), depth: m.userData.closeUp.depth, shader: 'leaf_closeup.glsl', note: 'closeup: the leaf atlas at higher resolution, same UVs (swap it in when near, or use it as the leaf texture)' });
       if (!files.some((x) => x.name === 'leaf_closeup.glsl')) files.push({ name: 'leaf_closeup.glsl', data: CLOSE_GLSL });

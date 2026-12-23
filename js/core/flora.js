@@ -5,6 +5,7 @@ import { makeRng, v3 } from './rng.js';
 import { lerp, MeshB, C, mixc, scalec, tube } from './mesh.js';
 import { blade, buildLeaf } from './leafmesh.js';
 import { LEAF_SHAPES } from './procleaf.js';
+import { PRODUCE, shapeOf, frameOf, addTop, bunch, cornHusk } from './produce.js';
 
 const UP = [0, 1, 0], TAU = Math.PI * 2, GA = 2.39996;
 const dirOf = (yaw, el) => [Math.cos(yaw) * Math.cos(el), Math.sin(el), Math.sin(yaw) * Math.cos(el)];
@@ -36,6 +37,11 @@ function lathe(M, c, prof, rings, segs, col, { mod = null, g = 0.2, r = 0.33, ph
 }
 const ball = (M, c, R, col, lod, o = {}) => lathe(M, c, (k) => [Math.sin(k * Math.PI) * R, -Math.cos(k * Math.PI) * R * (o.squash ?? 1)], [5, 4, 2][lod], [8, 6, 4][lod], typeof col === 'function' ? col : (k) => scalec(col, 0.8 + 0.3 * k), o);
 const leafSpec = (P) => (typeof P.leaf === 'string' ? LEAF_SHAPES[P.leaf] : P.leaf) || LEAF_SHAPES.ovate;
+
+// v37 fruit is not part of this mesh: it is listed here (M.hang) and drawn with its own skin; only its stalk and calyx are
+// added now. it: { type, o (stalk end), ax (the way it points), s (length, m), g, ph, ripe, spin }
+const shapes = new Map(), shape = (t) => { if (!shapes.has(t)) shapes.set(t, shapeOf(PRODUCE[t])); return shapes.get(t); };
+function hangOn(M, it, lod, rng, top = true) { it.spin ??= rng() * TAU; it.ripe ??= true; (M.hang ??= []).push(it); if (top) { const F = frameOf(it), S = shape(it.type); addTop(M, S, F.X, F.D, it.s, 1, { g: it.g || 0, ph: it.ph || 0, leaf: false }, rng); } }
 
 const K = {
   // ------------------------------------------------ ferns ------------------------------------------------
@@ -156,22 +162,39 @@ const K = {
   // ------------------------------------------------ crops ------------------------------------------------
   // corn, sorghum, sugarcane: one jointed stalk, long arching leaves in two ranks, ears, a tassel or a seed head
   corn(M, P, V, rng, lod, ph) {
-    const gC = C(P.color, V.hue), tC = C(P.tipColor || P.color, V.hue), sC = C(P.stemColor, V.hue), H = V.height, segs = [10, 6, 3][lod];
-    const pts = curve([0, 0, 0], [rng.signed() * 0.04, 1, rng.signed() * 0.04], H * (P.tassel || P.head ? 0.9 : 1), segs, 0, 0.02, rng);
-    tube(M, pts, pts.map((_, i) => P.stemRadius * (1 - 0.55 * i / segs) * (lod === 0 && i % 2 ? 1.12 : 1)), [7, 5, 3][lod], sC, (t) => t, ph);
-    const n = cnt(P.blades, lod), yaw0 = rng() * TAU, spec = leafSpec(P);
+    const gC = C(P.color, V.hue), tC = C(P.tipColor || P.color, V.hue), sC = C(P.stemColor, V.hue), H = V.height, SR = P.stemRadius, n = Math.max(3, Math.round(P.blades * (lod >= 2 ? 0.6 : 1))), spec = leafSpec(P), topH = H * (P.tassel || P.head ? 0.86 : 0.97), yaw0 = rng() * TAU;
+    // the stalk: nodes close together at the foot, swollen and pale-ringed, the joints between them a little flattened
+    const nodes = [0]; for (let i = 1; i <= n; i++) nodes.push(P.bare + (1 - P.bare) * ((i / n) ** 1.12)); const ln = curve([0, 0, 0], [rng.signed() * 0.035, 1, rng.signed() * 0.035], topH, 12, 0, 0.012, rng), at = (u) => along(ln, Math.min(0.9999, u)), rad = (u) => SR * (1 - 0.62 * u ** 1.4), pts = [], rads = [], cols = [];
+    const ringC = mixc(sC, [0.75, 0.72, 0.4], 0.45), low = P.lowColor ? C(P.lowColor, 0) : mixc(sC, [0.25, 0.05, 0.08], 0.3);
+    for (let i = 0; i < nodes.length; i++) { const u = nodes[i], base = u < 0.16 ? mixc(sC, low, 1 - u / 0.16) : sC; if (lod === 0 && i) { const e = 0.006 / H * (1 + SR * 60); for (const [d, k, c] of [[-e * 1.6, 1, base], [0, 1.2, ringC], [e * 1.6, 1.06, base]]) { const q = Math.max(0, u + d); pts.push(at(q).p); rads.push(rad(q) * k); cols.push(c); } } else { pts.push(at(u).p); rads.push(rad(u) * 1.05); cols.push(base); } }
+    if (P.tassel || P.head) { pts.push(v3.add(at(1).p, [0, H * 0.05, 0])); rads.push(SR * 0.22); cols.push(sC); }
+    { const i0 = M.pos.length / 3, sides = [9, 6, 3][lod]; tube(M, pts, rads, sides, sC, (t) => t, ph); for (let r = 0; r < pts.length; r++) for (let j = 0; j <= sides; j++) { const k = (i0 + r * (sides + 1) + j) * 3, f = 0.92 + 0.12 * ((j * 5) % 3) / 2; for (let q = 0; q < 3; q++) M.col[k + q] = Math.min(1, cols[r][q] * f); } }
+    if (lod < 2 && P.brace) for (let k = 0; k < [11, 6][lod]; k++) { const a = k * GA, u = k % 2 ? 0.035 : 0.018, p = at(u).p, d = rng.range(0.05, 0.085) * (1 + SR * 10); tube(M, [v3.add(p, v3.mul(dirOf(a, 0), SR * 0.8)), v3.add(p, v3.add(v3.mul(dirOf(a, 0), d * 0.6), [0, -p[1] * 0.35, 0])), [p[0] + Math.cos(a) * d, -0.015, p[2] + Math.sin(a) * d]], [SR * 0.2, SR * 0.17, SR * 0.14], lod ? 3 : 5, mixc(low, sC, 0.5), () => 0, ph); } // brace roots
+    // leaves: each one's sheath wraps the joint above its node, then the blade leaves the stalk, rises and arches over
+    const axil = [];
     for (let k = 0; k < n; k++) {
-      const u = P.bare + (0.95 - P.bare) * (k + 0.5) / n, q = along(pts, u), yaw = yaw0 + k * Math.PI + rng.signed() * 0.35, d = dirOf(yaw, ((90 - P.spread) * Math.PI) / 180);
-      blade(M, { base: q.p, T: d, N: v3.cross(v3.cross(d, UP), d), len: P.bladeLen * rng.range(0.8, 1.1) * (0.7 + 0.5 * Math.sin(Math.PI * u)), spec, rows: [9, 5, 3][lod], cols: 3, droop: P.droop * rng.range(0.8, 1.2), fold: 0.3, ruffle: P.ruffle, c0: gC, c1: tC, vein: lod ? null : mixc(gC, [1, 1, 0.8], 0.15), g0: u * 0.6, g1: 1, ph: ph + k * 0.07 });
+      const u = nodes[k + 1] * 0.97, next = nodes[Math.min(n, k + 2)], yaw = yaw0 + k * Math.PI + rng.signed() * 0.3, mid = Math.sin(Math.PI * Math.min(1, 0.2 + 0.72 * (k + 0.5) / n)), L = P.bladeLen * rng.range(0.88, 1.08) * (0.45 + 0.65 * mid), up = Math.min(0.96, u + (next - u) * 0.8 + 0.01), c = at(up), lp = ph + k * 0.07, sheathC = mixc(sC, gC, 0.45); axil.push({ u: up, yaw });
+      if (lod < 2) { const rows = lod ? 1 : 3, cs = lod ? 4 : 7, ids = []; for (let r = 0; r <= rows; r++) { const f = r / rows, w = at(u + (up - u) * f), row = [], open = 1.9 + 1.05 * (1 - f); for (let j = 0; j <= cs; j++) { const x = (j / cs) * 2 - 1, a = yaw + x * open, rr = rad(u) * (1.14 + 0.16 * f + 0.05 * Math.abs(x)); row.push(M.v(v3.add(w.p, [Math.cos(a) * rr, 0, Math.sin(a) * rr]), scalec(mixc(sheathC, ringC, f > 0.9 ? 0.6 : 0.12 * (1 - f)), 0.9 + 0.16 * ((j * 3) % 4) / 3), 0.5, u * 0.5, lp)); } ids.push(row); } M.grid(rows + 1, cs + 1, (i, j) => ids[i][j]); }
+      const el = ((90 - P.spread * rng.range(0.75, 1.2)) * Math.PI) / 180, d = dirOf(yaw, el), dry = P.dryLow && k < 2 ? 1 : 0, c0 = dry ? hslDry : gC, c1 = dry ? hslDry : tC, wv = P.ruffle * rng.range(0.7, 1.3);
+      cornBlade(M, v3.add(c.p, v3.mul(dirOf(yaw, 0), rad(u) * 1.1)), d, L, { w: L * 0.5 * (spec.aspect ?? 0.12) * (0.95 + 0.1 * rng()), droop: P.droop * rng.range(0.75, 1.25) * (0.75 + 0.5 * mid), wave: wv, twist: rng.signed() * 0.7, tear: lod ? 0 : P.tears || 0, rows: [11, 6, 4][lod], c0, c1, rib: mixc(c0, [0.6, 0.72, 0.32], 0.3), g: Math.min(1, u * 0.6 + 0.1), ph: lp, rng, lod });
     }
+    // ears sit in a leaf's armpit about halfway up, wrapped in husk, silk hanging out of the top
     for (let e = 0; e < (P.ears || 0); e++) {
-      const q = along(pts, 0.42 + 0.14 * e), yaw = yaw0 + 1.2 + e * 2.4, ax = dirOf(yaw, 1.05), c = v3.add(q.p, v3.mul(dirOf(yaw, 0), P.stemRadius * 1.2)), L = P.earLen, hC = C(P.huskColor || P.color, V.hue);
-      lathe(M, c, (k) => [P.earLen * 0.2 * Math.sin(Math.PI * Math.min(1, k * 0.9 + 0.1)) + 0.002, L * k], [5, 3, 2][lod], [7, 5, 4][lod], (k) => (k > 0.72 && P.kernels ? C(P.kernels, 0) : mixc(hC, tC, k)), { g: 0.4, ph, ax });
-      if (lod < 2) for (let s = 0; s < 4; s++) { const tip = v3.add(c, v3.mul(ax, L)); strip(M, tip, v3.add(tip, v3.add(v3.mul(ax, L * 0.25), v3.mul(rng.unitVec(), L * 0.12))), 0.006, UP, C(P.silkColor || { h: 35, s: 0.5, l: 0.5 }, 0), C(P.silkColor || { h: 25, s: 0.5, l: 0.3 }, 0), 0.5, 0.7, ph); }
+      const A = axil[Math.max(0, Math.min(n - 1, Math.round(n * (0.44 + 0.13 * e))))], q = at(A.u), hang = P.earHang ? -0.9 : rng.range(1.02, 1.22), ax = dirOf(A.yaw + rng.signed() * 0.2, hang), L = P.earLen * (1 - 0.18 * e) * rng.range(0.92, 1.06), o = v3.add(q.p, v3.add(v3.mul(dirOf(A.yaw, 0), rad(A.u) * 1.1 + L * 0.06), [0, -L * 0.02, 0])), it = { type: P.earType || 'Corn cob', o, ax, s: L, g: A.u * 0.6 + 0.1, ph, spin: rng() * 6 }, F = frameOf(it), hC = P.huskColor || { h: 84, s: 0.45, l: 0.42 }, open = rng() < (P.openEars ?? 0.3);
+      if (lod >= 2) { lathe(M, o, (k) => [L * 0.17 * Math.sin(Math.PI * Math.min(1, k * 0.86 + 0.12)) + 0.002, L * 1.12 * k], 2, 5, (k) => (k > 0.6 && open ? C(P.kernels, 0) : C(hC, V.hue)), { g: it.g, ph, ax }); continue; }
+      cornHusk(M, shape('Corn cob'), F.X, L, lod, { g: it.g, ph }, { n: open ? 7 : 6, open: open ? 1.7 : 0.16, from: open ? 0.16 : 0.5, c: [hC.h + V.hue * 0.5, hC.s, hC.l], rows: lod ? 4 : 8, cols: lod ? 2 : 3, silk: lod ? 5 : 24, dry: P.silkDry ?? 0.45 }, rng);
+      if (open) hangOn(M, it, lod, rng, false);
+      tube(M, [v3.add(q.p, [0, -0.02, 0]), o, F.X([0, -0.05, 0])], [SR * 0.45, SR * 0.5, L * 0.07], lod ? 4 : 6, C(hC, V.hue), () => it.g, ph);
     }
-    const top = pts[segs];
-    if (P.tassel) for (let s = 0; s < cnt(9, lod); s++) { const d = v3.norm(v3.add(dirOf(s * GA, 0.9), [0, s === 0 ? 2 : 0, 0])); strip(M, top, v3.add(top, v3.mul(d, H * 0.11 * rng.range(0.7, 1.1))), 0.012, v3.perp(d), C(P.tasselColor, 0), C(P.tasselColor, 0), 1, 1, ph); }
-    if (P.head) lathe(M, top, (k) => [P.head * 0.32 * Math.sin(Math.PI * Math.min(1, k * 0.95 + 0.05)) + 0.003, P.head * k], [6, 4, 2][lod], [8, 6, 4][lod], (k, a, j) => scalec(C(P.headColor, V.hue), j % 2 ? 0.8 : 1.05), { g: 1, ph, mod: (a, k) => 1 + 0.12 * Math.sin(a * 6 + k * 20) });
+    const top = v3.add(at(1).p, [0, H * 0.04, 0]);
+    if (P.tassel) { // a spike and side branches, each set with paired spikelets that dangle anthers
+      const tC2 = C(P.tasselColor, 0), tG = mixc(tC2, gC, 0.35), nb = [13, 8, 5][lod], bl = P.grow?.bloom ?? 1, bk = bl * (P.grow?.k ?? 1), TL = H * 0.13 * bl; /* v38: it comes out late */
+      for (let s = 0; s < nb; s++) { const c = s === 0, a = s * GA, h = c ? 1 : s / nb, o = v3.add(top, [0, c ? 0 : TL * 0.42 * (1 - h), 0]), d = c ? [rng.signed() * 0.06, 1, rng.signed() * 0.06] : dirOf(a, rng.range(0.75, 1.15)), len = TL * (c ? 1.45 : rng.range(0.75, 1.1)), sp = curve(o, d, len, [6, 3, 2][lod], c ? 0.1 : rng.range(0.7, 1.5));
+        if (lod < 2) tube(M, sp, sp.map((_, i) => 0.0016 * bk * (1.6 - i / sp.length)), 3, tG, () => 1, ph); else { strip(M, sp[0], sp[2], 0.014 * bk, v3.perp(d), tC2, tC2, 1, 1, ph); continue; }
+        const m = lod ? 5 : Math.round(len / (0.013 * bk)); for (let i = 0; i < m; i++) { const t = 0.12 + 0.88 * (i + 0.5) / m, q = along(sp, t), b = i * 2.4 + s, sd = v3.norm(v3.add(v3.mul(q.t, 0.9), v3.add(v3.mul(v3.perp(q.t), Math.cos(b)), v3.mul(v3.cross(q.t, v3.perp(q.t)), Math.sin(b))))), l = (lod ? 0.03 : 0.016) * bk * (1.1 - 0.35 * t); strip(M, q.p, v3.add(q.p, v3.mul(sd, l)), (lod ? 0.008 : 0.0052) * bk, v3.perp(sd), scalec(tG, 0.85), scalec(tC2, 0.9 + 0.25 * rng()), 1, 1, ph); if (!lod && i % 4 === 0) { const e = v3.add(q.p, v3.mul(sd, l * 0.8)); strip(M, e, v3.add(e, [rng.signed() * 0.002, -0.009, rng.signed() * 0.002]), 0.0016, v3.perp([0, -1, 0]), hslAnther, hslAnther, 1, 1, ph); } }
+      }
+    }
+    if (P.head) lathe(M, top, (k) => [P.head * 0.32 * Math.sin(Math.PI * Math.min(1, k * 0.95 + 0.05)) + 0.003, P.head * k], [10, 4, 2][lod], [12, 6, 4][lod], (k, a, j) => scalec(C(P.headColor, V.hue), (j + Math.round(k * 10)) % 2 ? 0.72 : 1.1), { g: 1, ph, mod: (a, k) => 1 + 0.12 * Math.sin(a * 6 + k * 20) });
   },
   // wheat, barley, rice, oats: a tuft of thin stalks, each with an ear (awned or drooping) and a couple of leaves
   cereal(M, P, V, rng, lod, ph) {
@@ -192,24 +215,25 @@ const K = {
   clump(M, P, V, rng, lod, ph) {
     const gC = C(P.color, V.hue), tC = C(P.tipColor || P.color, V.hue), sC = C(P.stemColor, V.hue), vC = P.veinColor ? C(P.veinColor, V.hue) : null, spec = leafSpec(P), H = V.height;
     const lift = P.root && P.pulled ? P.rootLen : 0, crown = [0, lift + (P.root ? P.shoulder : 0), 0];
-    if (P.root) { const rC = C(P.rootColor, V.hue), R = P.rootRadius; lathe(M, [0, lift + P.shoulder, 0], (k) => [R * (P.rootShape === 'globe' ? Math.sin(Math.PI * Math.min(1, k * 0.96 + 0.02)) + 0.02 * (1 - k) : (1 - Math.pow(k, 1.3)) * (0.75 + 0.25 * Math.sin(Math.PI * Math.min(1, k * 3)))) + 0.001, -P.rootLen * k * (P.rootShape === 'globe' ? 1 : 1)], [7, 4, 2][lod], [9, 6, 4][lod], (k, a) => scalec(mixc(rC, C(P.rootTip || P.rootColor, V.hue), k), 0.92 + 0.1 * Math.sin(k * 40 + a * 2)), { g: 0, ph, mod: (a, k) => 1 + 0.04 * Math.sin(a * 3 + k * 9) }); }
+    if (P.root && P.fruitType && lod < 2) hangOn(M, { type: P.fruitType, o: [0, lift + P.shoulder, 0], ax: [0.001, -1, 0], s: P.rootLen, g: 0, ph }, lod, rng, false); else if (P.root) { const rC = C(P.rootColor, V.hue), R = P.rootRadius; lathe(M, [0, lift + P.shoulder, 0], (k) => [R * (P.rootShape === 'globe' ? Math.sin(Math.PI * Math.min(1, k * 0.96 + 0.02)) + 0.02 * (1 - k) : (1 - Math.pow(k, 1.3)) * (0.75 + 0.25 * Math.sin(Math.PI * Math.min(1, k * 3)))) + 0.001, -P.rootLen * k * (P.rootShape === 'globe' ? 1 : 1)], [7, 4, 2][lod], [9, 6, 4][lod], (k, a) => scalec(mixc(rC, C(P.rootTip || P.rootColor, V.hue), k), 0.92 + 0.1 * Math.sin(k * 40 + a * 2)), { g: 0, ph, mod: (a, k) => 1 + 0.04 * Math.sin(a * 3 + k * 9) }); }
     if (P.tubers) { // a potato cluster: tubers hung on stolons from the stem base, all hooked together
       const tC2 = C(P.tuberColor, V.hue), n = cnt(P.tubers, Math.min(1, lod)), up = P.tuberMode === 'lifted';
       for (let t = 0; t < n; t++) { const a = t * GA + rng(), d = P.tuberSpread * Math.sqrt((t + 0.5) / n), R = P.tuberSize * rng.range(0.6, 1.15), c = [Math.cos(a) * d, up ? R * 0.7 : -R * 0.2 - rng() * R * 0.5, Math.sin(a) * d], s1 = rng() * 9;
-        ball(M, c, R, (k, an) => scalec(tC2, 0.82 + 0.25 * k + 0.08 * Math.sin(an * 5 + s1)), lod, { squash: rng.range(0.6, 0.85), g: 0, ph, ax: v3.norm([rng.signed(), 0.5, rng.signed()]), mod: (an, k) => 1 + 0.13 * Math.sin(an * 2 + s1) + 0.07 * Math.sin(an * 5 + k * 7) });
+        if (P.fruitType && lod < 2) { const ax = v3.norm([Math.cos(a + 1.2 * rng.signed()), rng.signed() * 0.25, Math.sin(a + 1.2 * rng.signed())]), s = R * 2.3; hangOn(M, { type: P.fruitType, o: v3.sub(c, v3.mul(ax, s * 0.5)), ax, s, g: 0, ph }, lod, rng, false); } else ball(M, c, R, (k, an) => scalec(tC2, 0.82 + 0.25 * k + 0.08 * Math.sin(an * 5 + s1)), lod, { squash: rng.range(0.6, 0.85), g: 0, ph, ax: v3.norm([rng.signed(), 0.5, rng.signed()]), mod: (an, k) => 1 + 0.13 * Math.sin(an * 2 + s1) + 0.07 * Math.sin(an * 5 + k * 7) });
         if (lod < 2) tube(M, [[0, up ? 0.02 : -0.01, 0], [c[0] * 0.5, c[1] + R * 0.9, c[2] * 0.5], v3.add(c, [0, R * 0.45, 0])], [0.004, 0.003, 0.003], 3, C(P.stolonColor || { h: 40, s: 0.3, l: 0.7 }, 0), () => 0, ph); }
     }
     const n = P.tuberMode === 'only' ? 0 : Math.max(P.blades ? 2 : 0, Math.round(P.blades * (lod >= 2 ? 0.6 : 1)));
     for (let k = 0; k < n; k++) {
       const f = n > 1 ? k / (n - 1) : 0.5, yaw = k * (P.ranks === 2 ? Math.PI : GA) + rng.signed() * 0.3, el = ((lerp(P.elMin, P.elMax, P.ranks === 2 ? rng() : f) * Math.PI) / 180), d = dirOf(yaw, el), pl = P.petiole * H * rng.range(0.75, 1.1) * (0.6 + 0.4 * f), L = P.bladeLen * rng.range(0.8, 1.1) * (0.7 + 0.3 * f), lp = ph + k * 0.11;
       const pp = curve(crown, d, pl, [5, 3, 2][lod], P.petioleSag ?? 0.3), end = pp[pp.length - 1], pt = v3.norm(v3.sub(end, pp[pp.length - 2]));
-      if (pl > 0.005) tube(M, pp, pp.map((_, i) => P.stemRadius * (1 - 0.4 * i / (pp.length - 1))), lod ? 3 : 5, sC, (t) => t * 0.7, lp);
+      if (pl > 0.005 * (P.grow?.k ?? 1)) tube(M, pp, pp.map((_, i) => P.stemRadius * (1 - 0.4 * i / (pp.length - 1))), lod ? 3 : 5, sC, (t) => t * 0.7, lp);
       const out = v3.norm([Math.cos(yaw), 0, Math.sin(yaw)]), T = v3.norm(v3.add(v3.mul(pt, Math.cos(P.bladeTilt)), v3.mul(v3.add(out, [0, -1.2, 0]), Math.sin(P.bladeTilt)))); // tilt: 0 = on along the stalk, + = nodding outward and down
       buildLeaf(M, { base: end, T, N: v3.add(v3.mul(UP, 1), v3.mul(out, -0.3 + P.bladeTilt)), len: L, spec, lod, rows: spec.compound && spec.compound !== 'none' ? undefined : [P.rows || 12, 7, 4][lod], droop: P.droop, fold: P.fold, ruffle: P.ruffle, holes: P.holes, tears: P.tears, c0: gC, c1: tC, vein: vC, edge: P.edgeColor ? C(P.edgeColor, V.hue) : null, stemColor: sC, g0: 0.5, g1: 1, ph: lp });
     }
     for (let k = 0; k < (lod >= 2 ? Math.ceil((P.fruits || 0) / 2) : P.fruits || 0); k++) { // fruit on short arching stalks, low among the leaves
       const yaw = k * GA + 1, pp = curve(crown, dirOf(yaw, 0.9), P.fruitStalk * rng.range(0.7, 1.2), 3, 1.5), e = pp[3], ripe = rng() < P.ripe;
       if (lod < 2) tube(M, pp, [0.002, 0.002, 0.0015, 0.0015], 3, sC, () => 0.5, ph);
+      if (P.fruitType && lod < 2) { hangOn(M, { type: P.fruitType, o: e, ax: v3.norm([Math.cos(yaw) * 0.5, -1, Math.sin(yaw) * 0.5]), s: P.fruitSize * (P.fruitLen || 1) * rng.range(0.85, 1.15), g: 0.6, ph, ripe }, lod, rng); continue; }
       lathe(M, v3.add(e, [0, -P.fruitSize * 0.5, 0]), (q) => [P.fruitSize * 0.5 * Math.sin(Math.PI * Math.min(1, q * (P.fruitPoint ? 0.8 : 1) + (P.fruitPoint ? 0.2 : 0))), P.fruitSize * (P.fruitLen || 1) * (q - 0.5)], [4, 3, 2][lod], [7, 5, 4][lod], (q) => scalec(C(ripe ? P.fruitColor : P.unripeColor || P.fruitColor, V.hue), 0.8 + 0.3 * q), { g: 0.6, ph });
     }
   },
@@ -238,6 +262,7 @@ const K = {
       }
       for (let k = 0; k < P.fruits; k++) {
         const q = along(pts, 0.3 + 0.6 * (k + rng() * 0.5) / P.fruits), s = v3.norm(v3.cross(q.t, UP)), R = P.fruitSize * rng.range(0.6, 1.1), c = v3.add(q.p, v3.mul(s, (k % 2 ? 1 : -1) * R * 1.3)), sq = P.fruitSquash, s1 = rng() * 9;
+        if (P.fruitType && lod < 2) { const T = PRODUCE[P.fruitType], side = T.lie, Sz = shape(P.fruitType), len = side ? (R * 2) / (Sz.Rmax * 2) * 0.95 : R / Sz.Rmax, ax = side ? v3.norm([Math.cos(s1), -0.04, Math.sin(s1)]) : [0.05 * Math.sin(s1), -1, 0.05 * Math.cos(s1)], cy = side ? R * 0.93 : len * Sz.hi * 0.985; hangOn(M, { type: P.fruitType, o: side ? [c[0] - ax[0] * len / 2, cy, c[2] - ax[2] * len / 2] : [c[0], cy, c[2]], ax, s: len, g: 0, ph }, lod, rng); continue; }
         lathe(M, [c[0], R * sq, c[2]], (t) => [R * Math.sin(Math.PI * t) * (P.fruitLen ? 0.75 : 1), -Math.cos(Math.PI * t) * R * sq * (P.fruitLen || 1)], [7, 5, 3][lod], [16, 10, 6][lod], (t, a, j) => (P.stripes ? (Math.sin(a * P.stripes + Math.sin(t * 9 + s1) * 0.6) > 0.2 ? f2 : fC) : scalec(mixc(f2, fC, Math.sin(Math.PI * t)), P.ribs && lod === 0 && j % 2 ? 0.86 : 1)), { g: 0, ph, ax: P.fruitLen ? v3.norm([Math.cos(s1), 0.05, Math.sin(s1)]) : UP, mod: (a) => 1 - (P.ribs ? 0.07 * Math.abs(Math.sin((a * P.ribs) / 2)) : 0) });
         if (lod < 2 && !P.fruitLen) tube(M, [[c[0], R * sq * 1.95, c[2]], [c[0] + 0.01, R * sq * 2.05 + R * 0.22, c[2]]], [R * 0.07, R * 0.045], 5, sC, () => 0, ph);
       }
@@ -258,6 +283,7 @@ const K = {
     const nf = lod >= 2 ? Math.ceil(P.fruits / 2) : P.fruits;
     for (let k = 0; k < nf; k++) {
       const q = tips[Math.floor(rng() * tips.length)], ripe = rng() < P.ripe, R = P.fruitSize * rng.range(0.7, 1.1) * 0.5, c = v3.add(q.p, [rng.signed() * 0.04, -R * (P.fruitLen || 1) - 0.02, rng.signed() * 0.04]), fc = C(ripe ? P.fruitColor : P.unripeColor || P.fruitColor, V.hue);
+      if (P.fruitType && lod < 2) { const L = P.fruitSize * (P.fruitLen || 1) * rng.range(0.75, 1.1), o = v3.add(q.p, [rng.signed() * 0.03, -L * 0.3 - 0.008, rng.signed() * 0.03]); if (P.truss) { const B = bunch('truss', P.fruitType, Math.round(rng.range(3, P.truss + 0.9)), q.p, L, k + 1, dirOf(k * GA, 0)); B.draw(M, 1, { g: q.u, ph }); for (const it of B.items) hangOn(M, { ...it, type: P.fruitType, g: q.u, ph, ripe: rng() < P.ripe }, lod, rng, false); } else { tube(M, [q.p, o], [P.stemRadius * 0.25, P.stemRadius * 0.22], 3, sC, () => q.u, ph); hangOn(M, { type: P.fruitType, o, ax: v3.norm([rng.signed() * 0.25, P.fruitUp ? 1 : -1, rng.signed() * 0.25]), s: L, g: q.u, ph, ripe }, lod, rng); } continue; }
       lathe(M, c, (t) => [R * Math.sin(Math.PI * Math.min(1, P.fruitPoint ? 0.25 + 0.75 * t : t)) + 0.0005, R * 2 * (P.fruitLen || 1) * (t - 0.5)], [5, 3, 2][lod], [8, 6, 4][lod], (t, a) => scalec(fc, 0.8 + 0.3 * t + (P.fluffy ? 0.1 * Math.sin(a * 5) : 0)), { g: q.u, ph, mod: P.fluffy ? (a, t) => 1 + 0.18 * Math.sin(a * 4) * Math.sin(t * 6) : null });
     }
   },
@@ -279,7 +305,7 @@ const K = {
     if (P.bunch && lod < 2) { // a hanging stalk with hands of fingers and the bud at its end
       const bp = curve(top, dirOf(fanAx + 1, 0.5), H * 0.3, 5, 2.6), fC = C(P.fruitColor, V.hue);
       tube(M, bp, bp.map(() => 0.018), 4, sC, () => 0.5, ph);
-      for (let h = 0; h < 4; h++) { const q = along(bp, 0.35 + 0.15 * h); for (let i = 0; i < [7, 4][lod]; i++) { const a = (i / [7, 4][lod]) * TAU, o = dirOf(a, 0.5); lathe(M, v3.add(q.p, v3.mul(o, 0.03)), (t) => [0.016 * Math.sin(Math.PI * Math.min(1, t + 0.05)), 0.11 * t], 2, 4, (t) => scalec(fC, 0.8 + 0.3 * t), { g: 0.5, ph, ax: v3.norm(v3.add(o, [0, 0.9, 0])) }); } }
+      if (lod < 2) for (let h = 0; h < (P.hands || 6); h++) { const q = along(bp, 0.3 + 0.52 * (h / (P.hands || 6))), a = h * 2.1; for (let k = 0; k < 2; k++) { const B = bunch('hand', 'Banana', 8, v3.add(q.p, v3.mul(dirOf(a + k * Math.PI, 0), 0.01)), 0.17 * (1 - 0.05 * h), h * 2 + k + 1, dirOf(a + k * Math.PI, 0)); for (const it of B.items) { const up = { ...it, ax: v3.norm([it.ax[0], Math.abs(it.ax[1]) * 0.55, it.ax[2]]) }; let bs = 0, by = -9; for (let z = 0; z < 16; z++) { const F = frameOf({ ...up, spin: (z / 16) * TAU }); if (F.Xa[1] > by) { by = F.Xa[1]; bs = (z / 16) * TAU; } } hangOn(M, { ...up, spin: bs, type: 'Banana', g: 0.5, ph, ripe: rng() < (P.ripe ?? 0.15) }, lod, rng, false); } } } else for (let h = 0; h < 4; h++) { const q = along(bp, 0.35 + 0.15 * h); for (let i = 0; i < [7, 4][lod]; i++) { const a = (i / [7, 4][lod]) * TAU, o = dirOf(a, 0.5); lathe(M, v3.add(q.p, v3.mul(o, 0.03)), (t) => [0.016 * Math.sin(Math.PI * Math.min(1, t + 0.05)), 0.11 * t], 2, 4, (t) => scalec(fC, 0.8 + 0.3 * t), { g: 0.5, ph, ax: v3.norm(v3.add(o, [0, 0.9, 0])) }); } }
       ball(M, v3.add(bp[5], [0, -0.05, 0]), 0.045, C(P.budColor || { h: 330, s: 0.5, l: 0.25 }, 0), 1, { squash: 1.6, g: 0.6, ph });
     }
     for (let k = 0; k < (lod >= 2 ? 0 : P.flowers || 0); k++) { // crane flowers (a beak with a crest) or a chain of bracts
@@ -298,6 +324,7 @@ const K = {
       blade(M, { base: v3.add(top, [Math.cos(yaw) * 0.01, 0, Math.sin(yaw) * 0.01]), T: d, N: v3.cross(v3.cross(d, UP), d), len: P.bladeLen * lerp(0.55, 1, Math.sin(Math.PI * Math.min(1, f + 0.25))) * rng.range(0.9, 1.1), spec, rows: [8, 5, 3][lod], cols: 3, droop: P.droop * (0.3 + f), fold: P.fold, ruffle: P.ruffle || 0, c0: mixc(hC, gC, Math.min(1, f * 2)), c1: mixc(hC, tC, Math.min(1, f * 2.5)), edge: P.edgeColor ? C(P.edgeColor, V.hue) : null, g0: 0.3, g1: 1, ph: ph + k * 0.07 });
     }
     if (P.fruitSize) { const fc = C(P.fruitColor, V.hue), R = P.fruitSize, c = v3.add(top, [0, P.fruitStalk, 0]); if (lod < 2) tube(M, [top, c], [0.015, 0.015], 4, C(P.stemColor, V.hue), () => 0.3, ph);
+      if (P.fruitType && lod < 2) { hangOn(M, { type: P.fruitType, o: v3.add(c, [0, R * 1.5, 0]), ax: [0.001, -1, 0], s: R * 1.5, g: 0.4, ph }, lod, rng); return; }
       lathe(M, c, (t) => [R * 0.5 * Math.sin(Math.PI * Math.min(1, t * 0.9 + 0.08)), R * 1.5 * t], [7, 4, 2][lod], [10, 7, 5][lod], (t, a, j) => scalec(fc, (j + Math.round(t * 7)) % 2 ? 0.8 : 1.08), { g: 0.4, ph, mod: (a, t) => 1 + 0.05 * Math.sin(a * 10) * Math.sin(t * 22) });
       for (let k = 0; k < cnt(9, lod); k++) { const d = dirOf(k * GA, 0.9 + 0.5 * (k / 9)); blade(M, { base: v3.add(c, [0, R * 1.45, 0]), T: d, N: v3.cross(v3.cross(d, UP), d), len: R * 0.9, spec, rows: 3, cols: 2, droop: 0.6, fold: 0, c0: gC, c1: tC, g0: 0.6, g1: 0.9, ph }); } }
   },
@@ -312,6 +339,15 @@ const K = {
     buildLeaf(M, { ...o, fine: true, base: e, T: d, N: v3.cross(v3.cross(d, UP), d), g0: 0.5, g1: 1 });
   },
 };
+const hslDry = C({ h: 40, s: 0.42, l: 0.5 }, 0), hslAnther = C({ h: 48, s: 0.8, l: 0.6 }, 0);
+// a maize leaf: long strap, pale raised midrib in a V, edges that ripple because they are longer than the middle
+function cornBlade(M, base, T, len, { w, droop, wave, twist, tear, rows, c0, c1, rib, g, ph, rng, lod }) {
+  const cols = lod === 0 ? [-1, -0.55, -0.09, 0.09, 0.55, 1] : lod === 1 ? [-1, 0, 1] : [-1, 1], p0 = rng() * 6, p1 = rng() * 6, out = v3.norm([T[0], 0, T[2]]), side = v3.norm(v3.cross(T, UP)), ids = []; let p = base, t = T, tw = 0;
+  for (let i = 0; i <= rows; i++) { const f = i / rows, hw = w * Math.min(1, 0.62 + f * 2.4) * (1 - Math.max(0, (f - 0.3) / 0.7) ** 1.7) + 0.0008, s = v3.rot(side, t, tw * Math.sin(f * 2.6)), N = v3.norm(v3.cross(s, t)), row = [], fold = 0.42 * (1 - 0.65 * f), torn = tear && rng() < tear * 0.35 ? rng.signed() : 0;
+    for (const x of cols) { const ax = Math.abs(x), e = lod < 2 ? wave * w * 0.6 * ax * ax * Math.sin(f * len * 26 + (x < 0 ? p0 : p1)) * Math.min(1, f * 5) * (1 - f * 0.5) : 0, cut = torn && Math.sign(x) === Math.sign(torn) && ax === 1 ? 0.45 : 1; row.push(M.v(v3.add(p, v3.add(v3.mul(s, x * hw * cut), v3.mul(N, ax * hw * fold + e - (ax < 0.2 ? 0.0012 : 0)))), scalec(mixc(ax < 0.2 && lod === 0 ? rib : c0, c1, f * f), ax === 1 ? 0.9 : ax > 0.3 ? 1 : 1.05), 0.8, Math.min(1, g + (1 - g) * f), ph, f, Math.max(0.002, Math.min(0.998, x * 0.5 + 0.5)))); }
+    ids.push(row); tw = twist; t = v3.norm(v3.add(t, v3.add([0, (-droop / rows) * (0.35 + 1.5 * f), 0], v3.mul(out, 0.25 / rows)))); p = v3.add(p, v3.mul(t, len / rows)); }
+  M.grid(rows + 1, cols.length, (i, j) => ids[i][j]);
+}
 const HANG = new Set(['hanging']);
 
 export function buildFlora(P, V, lod = 0) {
@@ -320,6 +356,7 @@ export function buildFlora(P, V, lod = 0) {
   const out = M.finish();
   if (HANG.has(P.kind)) for (let i = 0; i < out.wind.length / 4; i++) { const h = 1 - Math.max(0, out.position[i * 3 + 1]) / out.height; out.wind[i * 4 + 3] = Math.min(1, h * h); } // pinned at the top
   if (P.rigid) out.wind.fill(0);
+  if (M.hang?.length) out.hang = M.hang;
   out.stats = { tris: out.index.length / 3 };
   return out;
 }
@@ -424,6 +461,22 @@ export const CROP_PRESETS = {
   'Strawberry': { ...CLUMP, heightMin: 0.16, heightMax: 0.22, blades: 12, petiole: 0.75, elMin: 25, elMax: 80, bladeLen: 0.11, bladeTilt: 0.9, droop: 0.3, leaf: { ...LEAF_SHAPES.beech, aspect: 0.85, teeth: 9, toothDepth: 0.06, compound: 'trifoliate', petiole: 0.08, spread: 70 }, fruits: 6, fruitSize: 0.03, fruitLen: 1.25, fruitPoint: true, fruitStalk: 0.12, ripe: 0.7, fruitColor: G(355, 0.85, 0.45), unripeColor: G(70, 0.5, 0.7), stemRadius: 0.002, ...ROWS, count: 16 },
   'Rhubarb': { ...CLUMP, heightMin: 0.6, heightMax: 0.8, blades: 9, petiole: 0.7, elMin: 35, elMax: 75, bladeLen: 0.42, bladeTilt: 0.8, ruffle: 0.5, droop: 0.6, rows: 10, leaf: { ...LEAF_SHAPES.linden, aspect: 1, base: 0.6, margin: 'crenate', teeth: 10, toothDepth: 0.05 }, stemColor: G(350, 0.7, 0.42), veinColor: G(350, 0.5, 0.6), stemRadius: 0.012, count: 6 },
 };
+// v37: what each crop bears (core/produce.js), and more crops from the same plants
+{ const C0 = CROP_PRESETS, up = (k, o) => Object.assign(C0[k], o), from = (k, base, o) => { C0[k] = { ...structuredClone(C0[base]), ...o }; };
+  const maize = { blades: 13, bladeLen: 0.95, spread: 38, droop: 2.3, ruffle: 0.55, bare: 0.05, brace: true, openEars: 0.3, tears: 0.1, stemRadius: 0.0145, earLen: 0.21, stemColor: G(92, 0.42, 0.36), color: G(112, 0.5, 0.2), tipColor: G(100, 0.5, 0.29), count: 20, tasselColor: G(46, 0.5, 0.6) };
+  up('Corn (maize)', maize); up('Corn (dry, autumn)', { ...maize, droop: 3.6, ruffle: 0.9, tears: 0.7, openEars: 0.6, earHang: true, silkDry: 1, color: G(41, 0.42, 0.47), tipColor: G(38, 0.38, 0.6), stemColor: G(42, 0.38, 0.5), lowColor: G(36, 0.3, 0.4), tasselColor: G(35, 0.35, 0.42) });
+  up('Sorghum', { droop: 2, ruffle: 0.4 }); up('Sugarcane', { lowColor: G(320, 0.25, 0.35), droop: 2.6, ruffle: 0.25 });
+  up('Tomato', { fruitType: 'Tomato', truss: 5, fruits: 6 }); up('Chili pepper', { fruitType: 'Chili', fruitSize: 0.03, fruitLen: 2.8 }); up('Aubergine', { fruitType: 'Aubergine', fruitSize: 0.085 }); up('Strawberry', { fruitType: 'Strawberry', fruitSize: 0.034 });
+  up('Pumpkin', { fruitType: 'Pumpkin' }); up('Watermelon', { fruitType: 'Watermelon' }); for (const k of ['Potato plant', 'Potato cluster (lifted)', 'Potato plant (dug up)']) up(k, { fruitType: 'Potato' });
+  for (const [k, t] of [['Carrot', 'Carrot'], ['Carrot (pulled)', 'Carrot'], ['Beetroot', 'Beetroot'], ['Onion', 'Onion']]) if (C0[k]) up(k, { fruitType: t });
+  from('Cherry tomato', 'Tomato', { fruitType: 'Cherry tomato', fruitSize: 0.029, truss: 9, fruits: 7, heightMin: 1.1, heightMax: 1.5 }); from('Beefsteak tomato', 'Tomato', { fruitType: 'Beefsteak tomato', fruitSize: 0.085, truss: 3, fruits: 5 });
+  from('Bell pepper', 'Chili pepper', { fruitType: 'Bell pepper (red)', fruitSize: 0.085, fruitLen: 1, fruits: 6, ripe: 0.55, fruitPoint: false, bladeLen: 0.15 }); from('Bell pepper (yellow)', 'Bell pepper', { fruitType: 'Bell pepper (yellow)' });
+  from('Cucumber', 'Pumpkin', { fruitType: 'Cucumber', fruitSize: 0.024, fruitSquash: 1, fruitLen: 3, fruits: 3, bladeLen: 0.17, vineLen: 1.3, stemRadius: 0.006, heightMin: 0.2, heightMax: 0.28, vines: 4, ribs: 0, fruitColor: G(112, 0.46, 0.24), fruitColor2: G(100, 0.4, 0.4) }); from('Courgette', 'Cucumber', { fruitType: 'Courgette', vineLen: 0.55, vines: 5, blades: 4, bladeLen: 0.32, heightMin: 0.35, heightMax: 0.45, fruits: 1 });
+  from('Butternut squash', 'Pumpkin', { fruitType: 'Butternut squash', fruitSize: 0.06, fruitSquash: 1, fruitLen: 1.6, ribs: 0, fruits: 2, fruitColor: G(33, 0.55, 0.62), fruitColor2: G(33, 0.5, 0.55) }); from('Cantaloupe', 'Pumpkin', { fruitType: 'Cantaloupe', fruitSize: 0.075, fruitSquash: 1, ribs: 0, fruits: 2, bladeLen: 0.18, heightMin: 0.2, heightMax: 0.3, fruitColor: G(50, 0.35, 0.55), fruitColor2: G(70, 0.3, 0.45) });
+  from('Red potato plant (dug up)', 'Potato plant (dug up)', { fruitType: 'Red potato', tuberColor: G(350, 0.4, 0.36), tuberSize: 0.038 }); from('Sweet potato (dug up)', 'Potato plant (dug up)', { fruitType: 'Sweet potato', tuberColor: G(14, 0.45, 0.4), tuberSize: 0.07, tubers: 5, leaf: { ...LEAF_SHAPES.linden, aspect: 0.85, base: 0.8, tip: 0.5, margin: 'entire' }, bladeLen: 0.13, blades: 16 }); from('Peanut plant (dug up)', 'Potato plant (dug up)', { fruitType: 'Peanut', tuberColor: G(38, 0.45, 0.6), tuberSize: 0.018, tubers: 16, tuberSpread: 0.1, heightMin: 0.28, heightMax: 0.36, blades: 14, bladeLen: 0.12 });
+  if (C0.Beetroot) { from('Radish', 'Beetroot', { fruitType: 'Radish', rootColor: G(347, 0.76, 0.46), color: G(100, 0.5, 0.32), tipColor: G(95, 0.5, 0.42), stemColor: G(95, 0.45, 0.45), veinColor: null, edgeColor: null, rootRadius: 0.016, rootLen: 0.05, shoulder: 0.014, heightMin: 0.15, heightMax: 0.2, bladeLen: 0.1 }); from('Turnip', 'Beetroot', { fruitType: 'Turnip', rootColor: G(312, 0.36, 0.45), color: G(100, 0.45, 0.33), tipColor: G(95, 0.45, 0.43), stemColor: G(90, 0.4, 0.5), veinColor: null, edgeColor: null, rootRadius: 0.04, rootLen: 0.1, shoulder: 0.03 }); }
+  if (C0.Onion) { from('Red onion', 'Onion', { fruitType: 'Red onion' }); from('Garlic', 'Onion', { fruitType: 'Garlic', heightMin: 0.35, heightMax: 0.45 }); }
+}
 const PADDLE = { ...LEAF_SHAPES.elliptic, aspect: 0.34, tip: 0.15, n1: 3.2 }, HEART = { ...LEAF_SHAPES.linden, aspect: 0.8, base: 0.8, tip: 0.6, margin: 'entire' };
 const BAN = { ...F0, kind: 'banana', trunk: 0.45, blades: 9, petiole: 0.35, elMin: 25, elMax: 80, bladeLen: 1.7, droop: 1.1, ruffle: 0.12, tears: 0.3, leaf: PADDLE, stemRadius: 0.11, count: 4, patchRadius: 3, variants: 3, color: G(108, 0.6, 0.32), tipColor: G(95, 0.6, 0.42), veinColor: G(85, 0.55, 0.55), stemColor: G(70, 0.4, 0.38) };
 const AROID = { ...CLUMP, rows: 14, stemRadius: 0.012, count: 5, patchRadius: 1.8 };
@@ -446,6 +499,7 @@ export const TROPICAL_PRESETS = {
   'Pineapple': { ...F0, kind: 'rosette', heightMin: 0.7, heightMax: 0.9, blades: 28, bladeLen: 0.65, elMin: 15, elMax: 75, droop: 0.8, fold: 0.5, leaf: { ...STRAP, aspect: 0.09, margin: 'spiny', teeth: 12, toothDepth: 0.02 }, color: G(125, 0.3, 0.36), tipColor: G(115, 0.3, 0.46), fruitSize: 0.13, fruitStalk: 0.18, fruitColor: G(42, 0.8, 0.5), stemColor: G(100, 0.3, 0.35), ...ROWS, count: 10 },
   'Ti plant (cordyline)': { ...F0, kind: 'rosette', heightMin: 1.2, heightMax: 1.8, trunk: 0.55, blades: 26, bladeLen: 0.55, elMin: -10, elMax: 80, droop: 0.9, fold: 0.3, leaf: { ...STRAP, aspect: 0.2, tip: 0.6 }, heartColor: G(330, 0.7, 0.45), color: G(335, 0.45, 0.28), tipColor: G(345, 0.5, 0.38), stemColor: G(30, 0.25, 0.35), stemRadius: 0.025, count: 5, patchRadius: 1.6 },
 };
+for (const k of ['Pineapple']) if (TROPICAL_PRESETS[k]) TROPICAL_PRESETS[k].fruitType = 'Pineapple'; // v37
 const LEAFP = { ...F0, kind: 'leaf', variants: 1, count: 1, patchRadius: 0.5, heightMin: 0.3, heightMax: 0.3, tilt: 55, petiole: 0.35, droop: 0.5, fold: 0.18, ruffle: 0.05, holes: 0, tears: 0, hueJitter: 0, scaleMin: 1, scaleMax: 1, color: G(112, 0.55, 0.3), tipColor: G(100, 0.55, 0.4), veinColor: G(90, 0.45, 0.55), stemColor: G(80, 0.4, 0.35) };
 const LF = (shape, extra = {}, more = {}) => ({ ...LEAFP, leaf: { ...LEAF_SHAPES[shape], compound: 'none', leaflets: 5, leafletLen: 0.3, leafletAngle: 55, petiole: 0.18, taper: 0.3, ...extra }, ...more });
 export const LEAF_PRESETS = {

@@ -5,14 +5,48 @@
 //      through that depth, so front leaves slide over the ones behind;
 //   3. the surface of one leaf (veins, the net of small veins, the quilted blade between) from a small tiling-free map,
 //      addressed by each pixel's place on its own leaf, so it stays sharp however close you get.
-// The textures are painted the first time the camera is near enough to need them.
+// The textures are painted the first time the camera is near enough to need them, in a worker (v36).
 import * as THREE from 'three';
 import { windU } from './shading.js';
 import { camera, renderer, assetRoot, frameHooks } from './viewport.js';
-import { procLeaf } from '../core/procleaf.js';
-import { makeRng } from '../core/rng.js';
+import { leafAtlasCanvas } from '../textures.js';
+import { leafDetail, barkFineCanvas, oneLeafEach } from '../core/leafpaint.js';
 
-const cv = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+// ---- v36 painting off the page (leafworker.js). sheets(job, args) → [{ W, H, data }], rows bottom first
+const breath = () => { let t = performance.now(); return () => (performance.now() - t < 5 ? undefined : new Promise((r) => setTimeout(r, 8)).then(() => { t = performance.now(); })); };
+const pixels = (c) => { const W = c.width, H = c.height, d = c.getContext('2d').getImageData(0, 0, W, H).data, o = new Uint8Array(d.length); for (let y = 0; y < H; y++) o.set(d.subarray(y * W * 4, (y + 1) * W * 4), (H - 1 - y) * W * 4); return { W, H, data: o }; };
+async function onPage(job, args) { // no worker here: the same work in small steps between frames
+  if (job === 'skin' || job === 'flesh') { const m = await import('../core/producetex.js'); return job === 'skin' ? m.skinArrays(args[0], 256) : m.fleshArrays(args[0], 256, args[2]); }
+  if (job === 'bark') return [pixels(await barkFineCanvas(breath()))]; if (job === 'detail') return [pixels(await leafDetail(...args, breath()))];
+  const rest = breath(), a = leafAtlasCanvas(...args), b = a.leafCoords; await rest(); await oneLeafEach(b, rest); const p = pixels(a); await rest(); return [p, pixels(b)];
+}
+let worker = null, wid = 0; const waiting = new Map();
+const fail = () => { worker = false; for (const w of waiting.values()) w.rej(new Error('no worker')); waiting.clear(); };
+export function sheets(job, args) {
+  if (worker === null) { try { if (typeof OffscreenCanvas === 'undefined') throw 0; worker = new Worker(new URL('../leafworker.js', import.meta.url), { type: 'module' }); worker.onmessage = ({ data: m }) => { const w = waiting.get(m.id); if (!w) return; waiting.delete(m.id); m.error ? w.rej(new Error(m.error)) : w.res(m.out); }; worker.onerror = fail; } catch { worker = false; } }
+  if (!worker) return onPage(job, args);
+  return new Promise((res, rej) => { const id = ++wid; waiting.set(id, { res, rej }); try { worker.postMessage({ id, job, args }); } catch (e) { waiting.delete(id); rej(e); } }).catch(() => onPage(job, args));
+}
+// ---- v36 a texture filled a strip per frame, so no frame carries a 16 MB upload. three.js only binds it (version 0)
+const queue = [], flatTex = () => { if (!flatTex.t) { flatTex.t = new THREE.DataTexture(new Uint8Array([128, 128, 0, 255]), 1, 1); flatTex.t.needsUpdate = true; } return flatTex.t; }, made = new Set();
+function stream(img, { srgb = false, mips = !srgb, wrap = false, live = () => true } = {}, done = null) {
+  const gl = renderer.getContext(), P = renderer.properties, t = new THREE.Texture(), h = gl.createTexture(), { W, H } = img; let gone = false; const n = mips ? Math.floor(Math.log2(Math.max(W, H))) + 1 : 1;
+  const bind = () => { renderer.state.activeTexture(gl.TEXTURE0); renderer.state.bindTexture(gl.TEXTURE_2D, h); };
+  bind(); gl.texStorage2D(gl.TEXTURE_2D, n, srgb ? gl.SRGB8_ALPHA8 : gl.RGBA8, W, H); const par = (k, v) => gl.texParameteri(gl.TEXTURE_2D, k, v); par(gl.TEXTURE_MAG_FILTER, gl.LINEAR); par(gl.TEXTURE_MIN_FILTER, mips ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR); for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) par(k, wrap ? gl.REPEAT : gl.CLAMP_TO_EDGE);
+  const an = gl.getExtension('EXT_texture_filter_anisotropic'); if (an && mips) gl.texParameterf(gl.TEXTURE_2D, an.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, renderer.capabilities.getMaxAnisotropy()));
+  const q = P.get(t); q.__webglTexture = h; q.__webglInit = true; made.add(t); renderer.info.memory.textures++;
+  t.addEventListener('dispose', () => { if (gone) return; gone = true; made.delete(t); renderer.info.memory.textures--; gl.deleteTexture(h); P.remove(t); });
+  const rows = Math.max(1, Math.ceil(Math.max(1 << 20, W * H * 4 / 24) / (W * 4))); let y = 0, data = img.data;
+  const fill = () => { // → true when finished
+    if (gone || !live()) { data = null; done?.(false); return true; } bind();
+    if (y < H) { const k = Math.min(rows, H - y); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y, W, k, gl.RGBA, gl.UNSIGNED_BYTE, data, y * W * 4); y += k; return false; }
+    if (mips) gl.generateMipmap(gl.TEXTURE_2D); data = null; done?.(true); return true;
+  };
+  if (done) queue.push(fill); else while (!fill()) { /* small ones go at once */ } return t;
+}
+frameHooks.push(() => { if (queue.length && queue[0]()) queue.shift(); });
+renderer.domElement.addEventListener('webglcontextrestored', () => { for (const t of [...made]) t.dispose(); details.clear(); if (barkFine.value) { barkFine.value = null; barkFineTex(); } assetRoot.traverse((o) => { for (const m of [].concat(o.material || [])) { if (m.userData?.closeUp) resetClose(m); if (m.userData?.closeMesh) m.userData.closeMesh.uLeafDet.value = flatTex(); } }); }); // the browser dropped the graphics memory: they are painted again when needed
+
 const HEAD = `uniform sampler2D uNearMap, uLeafMap, uLeafDet; uniform vec4 uNear; uniform float uCloseUp;
 vec4 leafAt(vec2 p) { vec4 l = textureLod(uLeafMap, p, 0.0); l.rgb /= max(l.a, 0.001); return l; } // between texels
 vec4 leafId(vec2 p) { return texelFetch(uLeafMap, ivec2(p * vec2(textureSize(uLeafMap, 0))), 0); } // exactly one leaf
@@ -57,7 +91,7 @@ const MAP = `
     diffuseColor *= tex;
   }
 #endif`;
-export function closeLeaf(mat, spec) { // spec: { paint(res) → atlas canvas with .leafCoords, kind, leafShape, far, card, depth }
+export function closeLeaf(mat, spec) { // spec: { atlas: the arguments of leafAtlasCanvas, kind, leafShape, far, card, depth }
   const U = { uNearMap: { value: null }, uLeafMap: { value: null }, uLeafDet: { value: null }, uNear: { value: new THREE.Vector4(0, spec.far, spec.depth ?? 0.03, 0.0009) } };
   mat.defines = { ...mat.defines, LEAF_CLOSE: '' };
   const st = { ...spec, U, state: 'far', fade: 0 }, prev = mat.onBeforeCompile, key = mat.customProgramCacheKey;
@@ -69,35 +103,6 @@ export function closeLeaf(mat, spec) { // spec: { paint(res) → atlas canvas wi
   mat.customProgramCacheKey = () => key.call(mat) + '-close';
   mat.addEventListener('dispose', () => { for (const k of ['uNearMap', 'uLeafMap']) U[k].value?.dispose(); st.state = 'gone'; });
   return mat;
-}
-// ---- one leaf's surface: R height, G colour (0.5 = unchanged). Across = x (0…1, midrib at 0.5), along = y (0 base) ----
-const details = new Map();
-export function leafDetail(kind, shape) {
-  const key = kind + JSON.stringify(shape || ''); if (details.has(key)) return details.get(key);
-  const W = 512, H = 1024, FW = 640, c = cv(W, H), g = c.getContext('2d', { willReadFrequently: true }), at = (x, f) => [x * W, (1 - f) * H], V = [];
-  const fan = kind === 'proc' && { maple: [[0, 1], [1, 0.58], [-1, 0.58], [0.7, 0.13], [-0.7, 0.13]], ivy: [[0, 1], [1, 0.52], [-1, 0.52], [0.72, 0.15], [-0.72, 0.15]] }[shape.form];
-  if (fan) for (const [tx, tf] of fan) { // palmate: a main vein to every lobe from the stalk, each with its own side veins
-    const bx = 0.5, bf = 0.1, dx = tx * 0.5, df = tf - bf, L = Math.hypot(dx, df); V.push([bx, bf, bx + dx * 0.95, bf + df * 0.95, 8 * (0.5 + 0.5 * L)]);
-    const m = Math.max(3, Math.round(L * 9)); for (let k = 1; k < m; k++) for (const s of [-1, 1]) { const t = (k + (s > 0 ? 0.25 : 0)) / m, r = 0.26 * L * (1.05 - t), a = Math.atan2(dx, df) + s * 0.8, x = bx + dx * t, f = bf + df * t; V.push([x, f, x + Math.sin(a) * r, f + Math.cos(a) * r, 2.6]); }
-  } else if (kind === 'proc') { const a = Math.max(0.1, shape.aspect); for (const [x0, y0, x1, y1, w] of procLeaf(shape, 1).veins) V.push([x0 / a + 0.5, -y0, x1 / a + 0.5, -y1, 1.4 + 9 * Math.pow(w, 0.7)]); }
-  else if (kind === 'parallel') { V.push([0.5, 0, 0.5, 1, 10]); for (let k = 1; k < 13; k++) for (const s of [-1, 1]) V.push([0.5 + s * 0.02 * k, 0, 0.5 + s * 0.037 * k, 1, k % 3 ? 1.6 : 3]); }
-  else { const n = kind === 'lance' ? 15 : 13, up = kind === 'lance' ? 0.16 : 0.13; V.push([0.5, 0, 0.5, 0.97, 9]); for (let k = 1; k < n; k++) for (const s of [-1, 1]) { const f = (k / n) * 0.94 - (s > 0 ? 0 : 0.012); let x = 0.5, y = f; for (let j = 1; j <= 6; j++) { const t = j / 6, X = 0.5 + s * 0.47 * t, Y = f + up * t * (0.55 + 0.45 * t); V.push([x, y, X, Y, 4.6 - 3.2 * t]); x = X; y = Y; } } }
-  g.fillStyle = '#000'; g.fillRect(0, 0, W, H); g.strokeStyle = '#fff'; g.lineCap = 'round';
-  for (const [x0, y0, x1, y1, w] of V) { g.lineWidth = w; g.beginPath(); g.moveTo(...at(x0, y0)); g.lineTo(...at(x1, y1)); g.stroke(); }
-  const soft = (r) => { const b = cv(W, H), q = b.getContext('2d', { willReadFrequently: true }); q.filter = `blur(${r}px)`; q.drawImage(c, 0, 0); return q.getImageData(0, 0, W, H).data; };
-  const fine = soft(1.6), wide = soft(13), rng = makeRng(77), full = cv(FW, H), fg = full.getContext('2d'), im = fg.createImageData(FW, H);
-  // the net of small veins: distance to the borders of a jittered cell pattern, at two sizes
-  const net = (nx, ny) => { const P = new Float32Array(nx * ny * 2).map(() => rng()); return (x, y) => { const X = x * nx, Y = y * ny, i = Math.floor(X), j = Math.floor(Y); let a = 9, b = 9; for (let v = -1; v <= 1; v++) for (let u = -1; u <= 1; u++) { const o = ((((j + v) % ny) + ny) % ny * nx + (((i + u) % nx) + nx) % nx) * 2, dx = i + u + P[o] - X, dy = j + v + P[o + 1] - Y, d = dx * dx + dy * dy; if (d < a) { b = a; a = d; } else if (d < b) b = d; } return Math.min(1, (Math.sqrt(b) - Math.sqrt(a)) * 3.2); }; };
-  const n1 = net(30, 66), n2 = net(84, 190);
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const o = (y * W + x) * 4, O = (y * FW + x) * 4;
-    const u = x / W, v = y / H, ve = fine[o] / 255, wd = Math.min(1, wide[o] / 120), a = n1(u, v), b = n2(u, v), gr = rng();
-    const h = 0.66 * (1 - wd) + 0.075 * a + 0.05 * b + 0.006 * gr - 0.32 * ve + 0.26, al = 0.475 + 0.2 * ve - 0.035 * a + 0.035 * (b - 0.5) + 0.04 * (gr - 0.5) + (1 - a) * 0.03 + 0.05 * wd;
-    im.data[O] = 255 * Math.max(0, Math.min(1, h)); im.data[O + 1] = 255 * Math.max(0, Math.min(1, al)); im.data[O + 2] = 255 * Math.min(1, ve + 0.35 * (1 - a) + 0.12 * (1 - b)); im.data[O + 3] = 255;
-  }
-  const n3 = net(5, 60), n4 = net(16, 210); // the last fifth: a twig, edge to middle — round, with fine cracks and buds' scars
-  for (let y = 0; y < H; y++) for (let x = W; x < FW; x++) { const O = (y * FW + x) * 4, t = Math.max(0, ((x / FW - 0.82) / 0.18)), v = y / H, a = n3(t * 0.5, v), b = n4(t, v), ring = Math.exp(-900 * (((v * 14) % 1) - 0.5) ** 2), rd = Math.sqrt(Math.max(0, 1 - (1 - t) ** 2));
-    im.data[O] = 255 * Math.min(1, 0.72 * rd + 0.1 * a + 0.05 * b + 0.1 * ring); im.data[O + 1] = 255 * (0.36 + 0.14 * rd + 0.1 * a + 0.07 * b - 0.08 * ring + 0.05 * rng()); im.data[O + 2] = 0; im.data[O + 3] = 255; }
-  fg.putImageData(im, 0, 0); details.set(key, full); return full;
 }
 // v28 the same leaf surface on leaves that are real geometry (the Ferns … Leaves tabs): the mesh says where on its leaf each
 // vertex sits (leafc: along, across; −1 = not a leaf). No textures to swap: one map per kind of leaf.
@@ -115,28 +120,21 @@ export function closeMesh(mat) {
   };
   mat.customProgramCacheKey = () => key.call(mat) + '-cmesh'; return mat;
 }
-const texOf = (c) => (c.tex ??= (() => { const t = new THREE.CanvasTexture(c); t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy()); return t; })());
-export function setLeafKind(mat, spec) { const a = spec?.aspect ?? 0.5, proc = spec && (spec.form || spec.margin === 'lobed'); mat.userData.closeMesh.uLeafDet.value = texOf(leafDetail(proc ? 'proc' : a < 0.2 ? 'parallel' : a < 0.36 ? 'lance' : 'pinnate', proc ? { ...spec, compound: undefined } : undefined)); }
-// v28 close-up bark: past the bark tile's own sharpness, a finer tile of cracks, grain and lichen crust fades in, with relief
-let barkFine = null;
-function barkFineTex() {
-  if (barkFine) return barkFine; // a flat stand-in now (no effect), the real one once the page has settled: 0.2 s nobody waits for
-  const flat = cv(4, 4), fg = flat.getContext('2d'); fg.fillStyle = 'rgb(128,128,0)'; fg.fillRect(0, 0, 4, 4); barkFine = new THREE.CanvasTexture(flat); barkFine.wrapS = barkFine.wrapT = THREE.RepeatWrapping; barkFine.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-  setTimeout(() => { barkFine.dispose(); barkFine.image = barkFineCanvas(); barkFine.needsUpdate = true; }, 900); return barkFine;
+// one leaf's surface, painted once per kind of leaf and shared; a flat stand-in is used until it is there
+const details = new Map();
+function detailOf(kind, shape, use) {
+  const key = kind + JSON.stringify(shape || ''); let d = details.get(key); if (!d) { details.set(key, d = { tex: null, wait: [] }); sheets('detail', [kind, shape]).then(([q]) => { d.tex = stream(q); for (const f of d.wait) f(d.tex); d.wait = []; }).catch(() => details.delete(key)); }
+  if (d.tex) use(d.tex); else d.wait.push(use);
 }
-function barkFineCanvas() {
-  const W = 512, c = cv(W, W), g = c.getContext('2d'), im = g.createImageData(W, W), rng = makeRng(5);
-  const cells = (nx, ny) => { const P = new Float32Array(nx * ny * 2).map(() => rng()); return (x, y) => { const X = x * nx, Y = y * ny, i = Math.floor(X), j = Math.floor(Y); let a = 9, b = 9; for (let v = -1; v <= 1; v++) for (let u = -1; u <= 1; u++) { const o = ((((j + v) % ny) + ny) % ny * nx + (((i + u) % nx) + nx) % nx) * 2, dx = i + u + P[o] - X, dy = j + v + P[o + 1] - Y, d = Math.sqrt(dx * dx + dy * dy); if (d < a) { b = a; a = d; } else if (d < b) b = d; } return [a, b - a]; }; };
-  const plate = cells(9, 5), flake = cells(26, 13), grain = cells(90, 40), crust = cells(7, 7), dots = cells(46, 46), T = Math.PI * 2;
-  for (let y = 0, o = 0; y < W; y++) for (let x = 0; x < W; x++, o += 4) {
-    const u = x / W, v = y / W, wu = u + 0.018 * Math.sin(T * (v * 3 + 0.3 * Math.sin(T * u * 2))), wv = v + 0.02 * Math.sin(T * (u * 2 + 0.2)), [, p] = plate(wu, wv), [f0, f] = flake(wu, wv), [gr] = grain(u, v), [c0] = crust(wu, wv), [d0, d1] = dots(u, v), n = rng();
-    const crack = 1 - Math.min(1, p * 5), fine = 1 - Math.min(1, f * 4.5), L = Math.max(0, Math.min(1, (0.42 - c0 + 0.05 * Math.sin(T * (u * 11 + v * 7))) * 9)) * (0.6 + 0.4 * Math.min(1, d1 * 4));
-    im.data[o] = 255 * Math.max(0, Math.min(1, 0.6 - 0.5 * crack - 0.2 * fine + 0.12 * (1 - f0) - 0.1 * gr + 0.1 * L * (1 - d0) + 0.03 * n)); im.data[o + 1] = 255 * Math.max(0, Math.min(1, 0.55 - 0.26 * crack - 0.12 * fine + 0.1 * (0.5 - gr) + 0.08 * (n - 0.5))); im.data[o + 2] = 255 * L; im.data[o + 3] = 255;
-  }
-  g.putImageData(im, 0, 0); return c;
+export function setLeafKind(mat, spec) { const a = spec?.aspect ?? 0.5, proc = spec && (spec.form || spec.margin === 'lobed'); const u = mat.userData.closeMesh, turn = u.turn = (u.turn || 0) + 1; u.uLeafDet.value = flatTex(); detailOf(proc ? 'proc' : a < 0.2 ? 'parallel' : a < 0.36 ? 'lance' : 'pinnate', proc ? { ...spec, compound: undefined } : undefined, (t) => { if (u.turn === turn) u.uLeafDet.value = t; }); }
+// v28 close-up bark: past the bark tile's own sharpness, a finer tile of cracks, grain and lichen crust fades in, with relief
+const barkFine = { value: null }; // shared by every bark: a flat stand-in now (no effect), the real one when the worker has painted it
+function barkFineTex() {
+  if (!barkFine.value) { barkFine.value = flatTex(); setTimeout(() => sheets('bark', []).then(([q]) => { barkFine.value = stream(q, { wrap: true }); }).catch(() => {}), 900); }
+  return barkFine;
 }
 export function closeBark(mat, rough = 1) { // after parallaxify and ageBark
-  const U = { uBarkFine: { value: barkFineTex() }, uBarkRough: { value: rough } }, prev = mat.onBeforeCompile, key = mat.customProgramCacheKey;
+  const U = { uBarkFine: barkFineTex(), uBarkRough: { value: rough } }, prev = mat.onBeforeCompile, key = mat.customProgramCacheKey;
   mat.onBeforeCompile = (sh, r) => {
     prev.call(mat, sh, r); Object.assign(sh.uniforms, U, { uCloseUp: windU.uCloseUp });
     const at = '  diffuseColor.rgb *= pomShade;'; if (!sh.fragmentShader.includes(at)) return;
@@ -152,37 +150,18 @@ export function closeBark(mat, rough = 1) { // after parallaxify and ageBark
   mat.customProgramCacheKey = () => key.call(mat) + '-cbark'; return mat;
 }
 export const closeOpt = { on: true, res: 4 }; // res × 512: 4 = 2048², 8 = 4096²
-// the canvas blends leaves along their edges, which means nothing for numbers: such a texel takes the values of the
-// neighbour nearest to it in depth, and a leaf is either there or not
-function oneLeafEach(c) {
-  const W = c.width, H = c.height, g = c.getContext('2d'), im = g.getImageData(0, 0, W, H), P = new Uint32Array(im.data.buffer), S = P.slice(), z = (p) => (p >>> 16) & 255, on = (p) => p >>> 24 > 127, near = [1, -1, W, -W, W + 1, W - 1, 1 - W, -1 - W];
-  const clean = (i) => { const p = S[i]; if (p >>> 24 < 255) return false; let n = 0; for (let k = 0; k < 4; k++) { const q = S[i + near[k]]; if (q >>> 24 === 255 && z(q) === z(p)) n++; } return n >= 2; };
-  for (let y = 1; y < H - 1; y++) for (let x = 1, i = y * W + 1; x < W - 1; x++, i++) {
-    const p = S[i]; if (!p) continue; if (!on(p)) { P[i] = 0; continue; } if (clean(i)) continue;
-    let best = 0, bd = 999; for (const o of near) { const j = i + o; if (j > W && j < W * (H - 1) && clean(j)) { const d = Math.abs(z(S[j]) - z(p)); if (d < bd) { bd = d; best = S[j]; } } }
-    P[i] = best || (p | 0xff000000) >>> 0;
-  }
-  g.putImageData(im, 0, 0); return c;
+/** The three sheets as canvases, for the export. */
+export async function bakeClose(st) { const a = leafAtlasCanvas(...withRes(st.atlas)); return { atlas: a, coords: await oneLeafEach(a.leafCoords, breath()), detail: await leafDetail(st.kind, st.leafShape, breath()) }; }
+const withRes = ([style, hue, seed, fh, o]) => [style, hue, seed, fh, { ...o, res: closeOpt.res, near: true }];
+function load(st) { // v36: painted in the worker, then sent to the graphics chip a strip per frame — no frame waits for it
+  st.state = 'loading'; const turn = st.turn = (st.turn || 0) + 1, res = closeOpt.res, live = () => st.state === 'loading' && st.turn === turn;
+  sheets('atlas', withRes(st.atlas)).then(([atlas, coords]) => {
+    if (!live()) return; const got = {}, done = () => { if (!got.col || !got.lc || !got.det || !live()) return; st.U.uNearMap.value = got.col; st.U.uLeafMap.value = got.lc; st.U.uLeafDet.value = got.det; st.res = res; st.state = 'near'; };
+    const drop = () => { for (const t of [col, lc]) t.dispose(); }, col = stream(atlas, { srgb: true, mips: true, live }, (ok) => { if (!ok || !live()) return drop(); got.col = col; done(); }), lc = stream(coords, { live, mips: false }, (ok) => { if (!ok || !live()) return drop(); got.lc = lc; done(); });
+    detailOf(st.kind, st.leafShape, (t) => { got.det = t; done(); });
+  }).catch(() => { if (live()) st.state = 'failed'; });
 }
-export function bakeClose(st) { // → the three canvases (used by the preview and by the export)
-  if (st.canvases?.res === closeOpt.res) return st.canvases;
-  const a = st.paint(closeOpt.res); return (st.canvases = { res: closeOpt.res, atlas: a, coords: oneLeafEach(a.leafCoords), detail: leafDetail(st.kind, st.leafShape) });
-}
-function load(st) {
-  st.state = 'loading';
-  setTimeout(() => leafDetail(st.kind, st.leafShape), 0); // two short steps, not one long one
-  setTimeout(() => {
-    if (st.state !== 'loading') return;
-    const { atlas, coords, detail } = bakeClose(st), aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-    const col = new THREE.CanvasTexture(atlas); col.colorSpace = THREE.SRGBColorSpace; col.anisotropy = aniso;
-    const lc = new THREE.CanvasTexture(coords); lc.generateMipmaps = false; lc.minFilter = THREE.LinearFilter;
-    const dt = texOf(detail);
-    st.U.uNearMap.value = col; st.U.uLeafMap.value = lc; st.U.uLeafDet.value = dt;
-    for (const t of [col, lc, dt]) renderer.initTexture(t); // upload now, not in the first close frame
-    st.res = closeOpt.res; st.state = 'near'; st.canvases = null; // the canvases are in graphics memory now
-  }, 60);
-}
-export function resetClose(mat) { const st = mat?.userData.closeUp; if (!st || st.state === 'far') return; for (const k of ['uNearMap', 'uLeafMap']) { st.U[k].value?.dispose(); st.U[k].value = null; } st.U.uLeafDet.value?.dispose(); /* its canvas stays: it is sent again if needed */ st.state = 'far'; st.fade = 0; st.U.uNear.value.x = 0; }
+export function resetClose(mat) { const st = mat?.userData.closeUp; if (!st || st.state === 'far' || st.state === 'gone') return; for (const k of ['uNearMap', 'uLeafMap']) { st.U[k].value?.dispose(); st.U[k].value = null; } st.state = 'far'; st.fade = 0; st.U.uNear.value.x = 0; }
 // each frame: is the camera near enough for the atlas to be stretched? then paint, and fade in over about half a second
 const box = new THREE.Box3(), size = new THREE.Vector2(); let boxOf = null, boxAge = 0;
 frameHooks.push((dt) => {
@@ -191,7 +170,7 @@ frameHooks.push((dt) => {
   const first = assetRoot.children[0]; boxAge -= dt; if (boxOf !== first || boxAge < 0) { box.setFromObject(assetRoot); boxOf = first; boxAge = 1; }
   const px = (2 * Math.tan((camera.fov * Math.PI) / 360) * Math.max(camera.near, box.distanceToPoint(camera.position))) / renderer.getDrawingBufferSize(size).y;
   for (const m of mats) {
-    const st = m.userData.closeUp, texel = st.card / (st.far * 0.5), want = closeOpt.on && px < 1.3 * texel;
+    const st = m.userData.closeUp, texel = st.card / (st.far * 0.5), want = closeOpt.on && px < 2.2 * texel; // a little before they start to show, so they are there in time
     if (want && st.state === 'far') load(st); else if (st.state === 'near' && st.res !== closeOpt.res) resetClose(m);
     st.idle = want ? 0 : (st.idle || 0) + dt; if (st.state === 'near' && st.idle > 12 && st.fade === 0) { resetClose(m); st.idle = 0; } // v35: far away for a while: give the memory back (they are painted again when needed)
     st.fade = Math.max(0, Math.min(1, st.fade + (st.state === 'near' && closeOpt.on && st.idle < 12 ? dt / 0.5 : -dt / 0.5))); st.U.uNear.value.x = st.fade * st.fade * (3 - 2 * st.fade);
