@@ -87,6 +87,7 @@ export function checkerCanvas() {
 }
 
 export const MAPLE_LEAF = { ...LEAF_SHAPES.sassafras, form: 'maple', aspect: 1.15, lobeDepth: 0.75, margin: 'entire', base: 0 };
+export const IVY_LEAF = { ...LEAF_SHAPES.sassafras, form: 'ivy', aspect: 0.98, lobeDepth: 0.9, margin: 'entire', base: 0 };
 const SHAPE_OF = (style) => ({ proc: 'proc', maple: 'maple', willow: 'lance', sage: 'lance', needle: 'needle', small: 'small', fern: 'lance', palm: 'lance' }[style] || 'ovate');
 // ======================= Foliage atlas (2x2 variants, 512px) =======================
 // UV cell v -> (v%2, floor(v/2)) * 0.5 with v=0 at the bottom of the image (CanvasTexture flipY).
@@ -102,6 +103,14 @@ export function leafAtlasCanvas(style = 'broadleaf', hue = 105, seed = 3, flower
     if (!gm) return; const z = Math.round(255 * (Z ?? 1 - Math.pow(0.9, ++zN))); gm.setTransform(g.getTransform());
     const a = gm.createLinearGradient(0, 0, 0, -len), b = gm.createLinearGradient(-half, 0, half, 0); a.addColorStop(0, `rgb(0,0,${z})`); a.addColorStop(1, `rgb(255,0,${z})`); b.addColorStop(0, 'rgb(0,0,0)'); b.addColorStop(1, 'rgb(0,204,0)'); // across: 0 … 0.8 is a leaf
     gm.beginPath(); path(gm); gm.closePath(); gm.fillStyle = a; gm.fill(); gm.globalCompositeOperation = 'lighter'; gm.fillStyle = b; gm.fill(); gm.globalCompositeOperation = 'source-over';
+  };
+  // v30 one needle from (x0, y0) to (x1, y1): a plain stroke in the far atlas; near, a tapered blade with a lit and a dark side
+  const needle = (x0, y0, x1, y1, w, h, s, l, z) => {
+    if (!M) { g.strokeStyle = hsl(h, s, l); g.lineWidth = w; g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke(); return; }
+    const L = Math.hypot(x1 - x0, y1 - y0), q = w * 0.62, path = (c, a, b) => { c.moveTo(a * q * 0.5, 0); c.bezierCurveTo(a * q * 1.05, -L * 0.3, a * q * 0.95, -L * 0.8, 0, -L); c.bezierCurveTo(b * q * 0.95, -L * 0.8, b * q * 1.05, -L * 0.3, b * q * 0.5, 0); };
+    g.save(); g.translate(x0, y0); g.rotate(Math.atan2(x1 - x0, y0 - y1));
+    g.fillStyle = hsl(h, s, l + 4); g.beginPath(); path(g, 1, -1); g.fill(); g.fillStyle = hsl(h + 6, s, l - 4); g.beginPath(); path(g, 0, -1); g.fill();
+    Z = z; record((c) => path(c, 1, -1), L, q * 1.02); Z = null; g.restore();
   };
   // v28 twigs: G 0.82 (edge) … 1 (middle), R along; they lie behind every leaf of the card
   const recordTwig = (P, w) => {
@@ -218,7 +227,7 @@ export function leafAtlasCanvas(style = 'broadleaf', hue = 105, seed = 3, flower
       const h = hue + rng.signed() * 7, l = 24 + it.z * 18 + rng.signed() * 3, k = it.k;
       if (shadow) { g.save(); g.globalAlpha = 0.28; g.translate(2.5, 3.5); }
       if (shape === 'maple') maple(it.x, it.y, it.ang, 22 * k, shadow ? 0 : h, shadow ? 4 : l + 8);
-      else if (shape === 'needle') { g.save(); g.translate(it.x, it.y); g.rotate(it.ang); for (let n = 0; n < 9; n++) { const a = rng.signed() * 0.7, L = 26 * k * rng.range(0.7, 1.1); g.strokeStyle = shadow ? '#000' : hsl(h, 40, l - 2 + rng() * 8); g.lineWidth = 1.6; g.beginPath(); g.moveTo(0, 0); g.lineTo(Math.sin(a) * L, -Math.cos(a) * L); g.stroke(); } g.restore(); }
+      else if (shape === 'needle') { g.save(); g.translate(it.x, it.y); g.rotate(it.ang); for (let n = 0; n < 9; n++) { const a = rng.signed() * 0.7, L = 26 * k * rng.range(0.7, 1.1); if (shadow) { g.strokeStyle = '#000'; g.lineWidth = 1.6; g.beginPath(); g.moveTo(0, 0); g.lineTo(Math.sin(a) * L, -Math.cos(a) * L); g.stroke(); } else needle(0, 0, Math.sin(a) * L, -Math.cos(a) * L, 1.6, h, 40, l - 2 + rng() * 8, 0.05 + 0.95 * it.z); } g.restore(); }
       else {
         const L = (shape === 'small' ? 17 : shape === 'lance' ? 40 : 40) * k, W = (shape === 'small' ? 6.5 : shape === 'lance' ? 5.5 : 14) * k;
         if (shadow) { g.fillStyle = '#000'; g.save(); g.translate(it.x, it.y); g.rotate(it.ang); g.beginPath(); g.moveTo(0, 0); g.bezierCurveTo(W, -L * 0.22, W * 0.95, -L * 0.72, 0, -L); g.bezierCurveTo(-W * 0.95, -L * 0.72, -W, -L * 0.22, 0, 0); g.fill(); g.restore(); }
@@ -317,24 +326,16 @@ export function leafAtlasCanvas(style = 'broadleaf', hue = 105, seed = 3, flower
         procDraw(bx, by - 10, rng.signed() * 0.06, Math.min(236, L), sp, hue + rng.signed() * 6, 50, 34 + v * 3, v + 1);
         break;
       }
-      case 'ivy': { // v17: one ivy leaf per cell — 3–5 pointed lobes, glossy dark green, pale palmate veins
-        const lobes = [5, 3, 5, 3][v], R = 112, hh = hue + rng.signed() * 6, ll = 22 + v * 3;
-        g.save(); g.translate(bx, 236);
-        const pts = []; const spread = lobes === 5 ? [-1.45, -0.75, 0, 0.75, 1.45] : [-0.95, 0, 0.95], len = lobes === 5 ? [0.55, 0.85, 1, 0.85, 0.55] : [0.7, 1, 0.7];
-        g.beginPath(); g.moveTo(0, 0);
-        spread.forEach((a, k) => { const L = R * len[k], a0 = a - 0.32, a1 = a + 0.32; g.quadraticCurveTo(Math.sin(a0) * L * 0.55, -Math.cos(a0) * L * 0.55, Math.sin(a) * L, -Math.cos(a) * L); g.quadraticCurveTo(Math.sin(a1) * L * 0.55, -Math.cos(a1) * L * 0.55, Math.sin(a1) * L * 0.32, -Math.cos(a1) * L * 0.32); pts.push([Math.sin(a) * L, -Math.cos(a) * L]); });
-        g.closePath();
-        const grd = g.createRadialGradient(0, -R * 0.3, 4, 0, -R * 0.4, R); grd.addColorStop(0, hsl(hh - 4, 45, ll + 12)); grd.addColorStop(1, hsl(hh + 6, 50, ll - 4));
-        g.fillStyle = grd; g.fill(); g.strokeStyle = hsl(hh, 40, ll - 10, 0.7); g.lineWidth = 2; g.stroke();
-        g.strokeStyle = hsl(hh - 20, 25, ll + 34, 0.75); g.lineWidth = 2.2; for (const [x, y] of pts) { g.beginPath(); g.moveTo(0, -4); g.quadraticCurveTo(x * 0.3, y * 0.45, x * 0.85, y * 0.85); g.stroke(); }
-        g.fillStyle = 'rgba(255,255,255,.10)'; g.beginPath(); g.ellipse(-R * 0.15, -R * 0.45, R * 0.2, R * 0.12, -0.4, 0, 7); g.fill();
-        g.strokeStyle = hsl(30, 30, 30); g.lineWidth = 4; g.beginPath(); g.moveTo(0, 0); g.lineTo(0, 18); g.stroke();
-        g.restore();
+      case 'ivy': { // v17: one glossy ivy leaf per cell
+        const hh = hue + rng.signed() * 6, ll = 18 + v * 3; // v30: the real ivy outline (it had narrow finger lobes)
+        g.strokeStyle = hsl(30, 30, 30); g.lineWidth = 4; g.beginPath(); g.moveTo(bx, 254); g.lineTo(bx, 222); g.stroke(); recordTwig([[bx, 254], [bx, 238], [bx, 222]], 4);
+        procDraw(bx, 244, rng.signed() * 0.08, 236, IVY_LEAF, hh, 48, ll, v + 1);
         break;
       }
       case 'palm': { // one long narrow leaflet, pre-widened (cards are ~0.16 aspect)
         const grd = g.createLinearGradient(0, 0, 256, 0); grd.addColorStop(0, hsl(hue, 45, 20 + v * 2)); grd.addColorStop(0.5, hsl(hue + 4, 50, 34 + v * 3)); grd.addColorStop(1, hsl(hue, 45, 18 + v * 2));
         g.fillStyle = grd; g.beginPath(); g.moveTo(bx, 254); g.bezierCurveTo(250, 200, 240, 60, bx, 2); g.bezierCurveTo(16, 60, 6, 200, bx, 254); g.fill();
+        g.save(); g.translate(bx, 254); record((q) => { q.moveTo(0, 0); q.bezierCurveTo(122, -54, 112, -194, 0, -252); q.bezierCurveTo(-112, -194, -122, -54, 0, 0); }, 252, 90); g.restore();
         g.strokeStyle = hsl(hue - 10, 30, 55, 0.7); g.lineWidth = 6; g.beginPath(); g.moveTo(bx, 254); g.lineTo(bx, 6); g.stroke();
         if (v === 2) { g.fillStyle = hsl(40, 45, 45, 0.6); g.beginPath(); g.moveTo(bx, 2); g.lineTo(200, 40); g.lineTo(56, 40); g.fill(); } // dry tip variant
         break;
@@ -351,11 +352,10 @@ export function leafAtlasCanvas(style = 'broadleaf', hue = 105, seed = 3, flower
         break;
       }
       case 'needle': {
-        g.strokeStyle = hsl(hue - 30, 30, 24); g.lineWidth = 3; g.beginPath(); g.moveTo(bx, by); g.lineTo(bx + rng.signed() * 10, 16); g.stroke();
+        { const tx = bx + rng.signed() * 10; g.strokeStyle = hsl(hue - 30, 30, 24); g.lineWidth = 3; g.beginPath(); g.moveTo(bx, by); g.lineTo(tx, 16); g.stroke(); recordTwig([[bx, by], [(bx + tx) / 2, (by + 16) / 2], [tx, 16]], 3); }
         for (let i = 0; i < 150 + v * 20; i++) {
           const t = rng(), y = 250 - t * 230, side = rng() < 0.5 ? -1 : 1, len = (28 + rng() * 36) * (1 - t * 0.5);
-          g.strokeStyle = hsl(hue + rng.signed() * 10, 40, 20 + rng() * 16); g.lineWidth = 1.5;
-          g.beginPath(); g.moveTo(bx, y); g.lineTo(bx + side * len, y - len * 0.55); g.stroke();
+          const nh = hue + rng.signed() * 10; needle(bx, y, bx + side * len, y - len * 0.55, 1.5, nh, 40, 20 + rng() * 16, 0.05 + (0.95 * i) / (150 + v * 20));
         }
         break;
       }

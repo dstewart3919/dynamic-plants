@@ -309,6 +309,7 @@ export function windify(mat, amp = 1, depth = false, foliage = false) {
   mat.userData.windBody = mat.userData.windBody || { value: 0 };
   mat.userData.windPivot = mat.userData.windPivot || { value: 0 };
   mat.onBeforeCompile = (sh) => {
+    if (!depth) sh.vertexShader = 'attribute vec2 lodF;\nvarying vec2 vLodF;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vLodF = lodF;'); // v30 per-tree fade in a forest (0, 0 = whole)
     Object.assign(sh.uniforms, windU); sh.uniforms.uAmp = mat.userData.windAmp; sh.uniforms.uBody = mat.userData.windBody; sh.uniforms.uPivot = mat.userData.windPivot;
     sh.vertexShader = 'attribute vec4 wind;\nattribute vec4 pivA;\nattribute vec4 pivB;\n' + WIND_UNIFORMS + WIND_FUNCS + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + WIND_GLSL(depth));
     if (!depth) { // winter: snow settles on up-facing surfaces (world-space normal)
@@ -318,10 +319,10 @@ export function windify(mat, amp = 1, depth = false, foliage = false) {
         sh.fragmentShader = 'varying float vFolH;\nvarying vec3 vFolW;\nvarying float vFolOwn;\nuniform float uTrans;\nuniform float uDew;\nuniform float uSheen;\nuniform vec3 uSunV;\nuniform vec3 uSunC;\nuniform vec3 uCrownC;\nuniform vec3 uCrownR;\nuniform float uCrownK;\nuniform float uLeafCover;\n' + sh.fragmentShader.replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n' + FOL_FRAG).replace('#include <alphatest_fragment>', LEAF_COVERAGE);
       }
       oceanPatch(sh);
-      sh.fragmentShader = 'uniform float uSnow;\nuniform float uBake;\nuniform vec2 uLodKeep;\n' + sh.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n  if (uBake > 0.5) gl_FragColor = vec4(uBake < 1.5 ? diffuseColor.rgb : normal * 0.5 + 0.5, 1.0);').replace('void main() {', 'void main() {\n  { float lodD = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))); if (lodD < uLodKeep.x || lodD >= uLodKeep.y) discard; }').replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n  { vec3 wn = inverseTransformDirection(normal, viewMatrix); float sn = smoothstep(0.2, 0.75, wn.y) * uSnow; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.95, 0.98), sn); }');
+      sh.fragmentShader = 'varying vec2 vLodF;\nuniform float uSnow;\nuniform float uBake;\nuniform vec2 uLodKeep;\n' + sh.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n  if (uBake > 0.5) gl_FragColor = vec4(uBake < 1.5 ? diffuseColor.rgb : normal * 0.5 + 0.5, 1.0);').replace('void main() {', 'void main() {\n  { float lodD = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))); if (lodD < uLodKeep.x + vLodF.x || lodD >= uLodKeep.y + vLodF.y) discard; }').replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n  { vec3 wn = inverseTransformDirection(normal, viewMatrix); float sn = smoothstep(0.2, 0.75, wn.y) * uSnow; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.95, 0.98), sn); }');
     }
   };
-  mat.customProgramCacheKey = () => 'foundry-wind8' + (depth ? '-depth' : '') + (mat.userData.foliage ? '-fol' : '');
+  mat.customProgramCacheKey = () => 'foundry-wind9' + (depth ? '-depth' : '') + (mat.userData.foliage ? '-fol' : '');
   if (!depth) { // shadows sway too
     const d = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: mat.map || null, alphaTest: mat.alphaTest || 0, side: mat.side });
     d.userData.windAmp = mat.userData.windAmp; d.userData.windBody = mat.userData.windBody; d.userData.windPivot = mat.userData.windPivot; windify(d, amp, true); mat.userData.depthMat = d;
