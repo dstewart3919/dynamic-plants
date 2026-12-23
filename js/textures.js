@@ -117,11 +117,21 @@ export function leafAtlasCanvas(style = 'broadleaf', hue = 105, seed = 3, flower
     if (!gm || P.length < 2) return; gm.setTransform(g.getTransform()); gm.lineCap = 'round'; const n = P.length - 1;
     for (let r = 0; r < 6; r++) for (let i = 0; i < n; i++) { const a = gm.createLinearGradient(...P[i], ...P[i + 1]), G = Math.round(209 + 46 * Math.sqrt(1 - ((6 - r) / 6.2) ** 2)); a.addColorStop(0, `rgb(${Math.round(255 * i / n)},${G},5)`); a.addColorStop(1, `rgb(${Math.round(255 * (i + 1) / n)},${G},5)`); gm.strokeStyle = a; gm.lineWidth = w * (6 - r) / 6; gm.beginPath(); gm.moveTo(...P[i]); gm.lineTo(...P[i + 1]); gm.stroke(); }
   };
+  // v34 wear: a few leaves yellowed, spotted, browned at the tip or chewed. The choice comes from where the leaf sits, not
+  // from the shared random row, so the close-up sheet repeats it and every other leaf stays as it was
+  const wear = opts.wear ?? 0, chance = (x, y, a) => makeRng((Math.abs(Math.round(x * 97 + y * 1313 + a * 7919)) % 1e9) + seed), tone = (x, y, a, h, s, l) => { if (!wear || s < 1 || l < 6) return [h, s, l]; const q = chance(x, y, a), k = q(), d = q.signed(); return k < 0.07 * wear * 2 ? [h - 26 - 10 * q(), s + 6, l + 9] : [h + d * 5 * wear, s, l + d * 4 * wear]; };
+  const damage = (x, y, ang, len, half, clip) => { // called with the leaf's own frame set: base at 0, tip at −len
+    if (!wear || len < 0.5 && !clip) return; const px = Math.abs(g.getTransform().a) + Math.abs(g.getTransform().b); if (len * px / S0 < 13) return; const q = chance(x + 3.1, y, ang), k = q(), W = wear * 2;
+    if (k < 0.09 * W) { g.save(); g.beginPath(); clip(g); g.clip(); const e = g.createLinearGradient(0, -len * (0.55 + 0.25 * q()), 0, -len); e.addColorStop(0, 'rgba(120,82,38,0)'); e.addColorStop(0.45, 'rgba(126,86,40,.75)'); e.addColorStop(1, 'rgba(84,56,28,.95)'); g.fillStyle = e; g.fillRect(-half * 2, -len * 1.1, half * 4, len * 1.2); g.restore(); }
+    else if (k < 0.2 * W) { g.save(); g.beginPath(); clip(g); g.clip(); for (let i = 2 + Math.floor(q() * 5); i > 0; i--) { const sx = q.signed() * half * 0.7, sy = -len * (0.15 + 0.7 * q()), R = half * (0.07 + 0.12 * q()); g.fillStyle = 'rgba(196,170,84,.5)'; g.beginPath(); g.arc(sx, sy, R * 1.7, 0, 7); g.fill(); g.fillStyle = 'rgba(82,54,28,.85)'; g.beginPath(); g.arc(sx, sy, R, 0, 7); g.fill(); } g.restore(); }
+    else if (k < 0.29 * W) { const n = 1 + Math.floor(q() * 3); for (let i = 0; i < n; i++) { const edge = q() < 0.6, sd = q() < 0.5 ? -1 : 1, sx = sd * half * (edge ? 0.85 : 0.35 * q()), sy = -len * (0.25 + 0.5 * q()), R = half * (edge ? 0.2 + 0.2 * q() : 0.1 + 0.1 * q()); for (const c of [g, gm]) { if (!c) continue; c.save(); if (c === g) { c.beginPath(); clip(c); c.clip(); c.fillStyle = 'rgba(110,76,40,.8)'; c.beginPath(); c.arc(sx, sy, R * 1.25, 0, 7); c.fill(); } else c.setTransform(g.getTransform()); c.globalCompositeOperation = 'destination-out'; c.fillStyle = '#000'; c.beginPath(); c.arc(sx, sy, R, 0, 7); c.fill(); c.restore(); } } }
+  };
   const lensPath = (w, len) => (q) => { q.moveTo(0, 0); q.bezierCurveTo(w, -len * 0.22, w * 0.95, -len * 0.72, 0, -len); q.bezierCurveTo(-w * 0.95, -len * 0.72, -w, -len * 0.22, 0, 0); };
   const cellOrigin = (v) => [(v % 2) * 256 * S0, (1 - Math.floor(v / 2)) * 256 * S0]; // canvas y: UV row 0 is the lower half
   // v16 leaf: two halves shaded differently (the blade folds along the midrib), lighter yellow-green toward the base,
   // a darker rim, curved side veins, a soft sheen band and the odd brown blemish
   const leaf = (x, y, ang, len, wid, h, s, l, vein = true) => {
+    [h, s, l] = tone(x, y, ang, h, s, l);
     g.save(); g.translate(x, y); g.rotate(ang);
     const half = (sd, dl) => {
       const grd = g.createLinearGradient(0, 0, 0, -len);
@@ -137,11 +147,11 @@ export function leafAtlasCanvas(style = 'broadleaf', hue = 105, seed = 3, flower
       for (let k = 1; k < 6; k++) { const yy = -len * k / 6.5; for (const sd of [1, -1]) { g.beginPath(); g.moveTo(0, yy); g.quadraticCurveTo(sd * wid * 0.35, yy - len * 0.05, sd * wid * 0.72, yy - len * 0.13); g.stroke(); } } }
     if (wid > 6) { g.fillStyle = 'rgba(255,255,240,.07)'; g.beginPath(); g.ellipse(wid * 0.3, -len * 0.45, wid * 0.22, len * 0.28, 0.1, 0, 7); g.fill(); }
     if (rng() < 0.08 && wid > 6) { g.fillStyle = hsl(32, 45, 30, 0.55); g.beginPath(); g.arc(rng.signed() * wid * 0.4, -len * rng.range(0.3, 0.8), wid * rng.range(0.08, 0.16), 0, 7); g.fill(); }
-    g.restore();
+    damage(x, y, ang, len, wid * 0.76, lensPath(wid, len)); g.restore();
   };
   // v19 procedural leaf (core/procleaf.js): superformula outline + cut margin, grown veins, painted curl
   const procDraw = (x, y, ang, len, spec, h, s, l, seedK = 1) => {
-    const P = procLeaf(spec, seedK), Lx = len;
+    const P = procLeaf(spec, seedK), Lx = len; if (h) [h, s, l] = tone(x, y, ang, h, s, l); // h 0 = the shadow pass
     g.save(); g.translate(x, y); g.rotate(ang); g.scale(Lx, Lx);
     g.beginPath(); P.outline.forEach(([px, py], i) => (i ? g.lineTo(px, py) : g.moveTo(px, py))); g.closePath();
     g.save(); g.clip();
@@ -152,7 +162,7 @@ export function leafAtlasCanvas(style = 'broadleaf', hue = 105, seed = 3, flower
     record((q) => P.outline.forEach(([px, py], i) => (i ? q.lineTo(px, py) : q.moveTo(px, py))), 1, Math.max(0.05, spec.aspect * 0.5));
     for (const [x0, y0, x1, y1, w] of P.veins) { if (M && w < 0.6) continue; /* close up the fine veins come from the leaf detail map */ g.strokeStyle = hsl(h - 14, s * 0.55, l + 10 + 16 * w, 0.35 + 0.4 * w); g.lineWidth = Math.max(0.6 / Lx, 0.018 * w + 0.002); g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke(); }
     g.restore();
-    g.strokeStyle = hsl(h + 6, s, l - 14, 0.55); g.lineWidth = Math.max(0.5 / Lx, 0.006); g.stroke();
+    g.strokeStyle = hsl(h + 6, s, l - 14, 0.55); g.lineWidth = Math.max(0.5 / Lx, 0.006); g.stroke(); if (h) damage(x, y, ang, 1, Math.max(0.05, spec.aspect * 0.5), (q) => P.outline.forEach(([px, py], i) => (i ? q.lineTo(px, py) : q.moveTo(px, py))));
     g.restore();
   };
   const twig = (x0, y0, x1, y1, w = 2.5, col = hsl(28, 30, 28)) => { const mx = (x0 + x1) / 2 + rng.signed() * 10, my = (y0 + y1) / 2; g.strokeStyle = col; g.lineWidth = w; g.lineCap = 'round'; g.beginPath(); g.moveTo(x0, y0); g.quadraticCurveTo(mx, my, x1, y1); g.stroke(); recordTwig([0, 1, 2, 3, 4, 5, 6].map((k) => { const t = k / 6, u = 1 - t; return [u * u * x0 + 2 * u * t * mx + t * t * x1, u * u * y0 + 2 * u * t * my + t * t * y1]; }), w); };
@@ -212,6 +222,13 @@ export function leafAtlasCanvas(style = 'broadleaf', hue = 105, seed = 3, flower
     for (let i = 0; i < tw; i++) { // side twigs, alternating, longer low down
       const t = 0.18 + 0.7 * (i + rng() * 0.6) / tw, q = main(t), side = i % 2 ? 1 : -1;
       stems.push([path(q[0], q[1], side * rng.range(0.55, 1.05), rng.range(70, 105) * (1 - 0.45 * t), rng.signed() * 0.6), 2.4 * (1 - 0.4 * t), 0.85]);
+    }
+    if (shape === 'needle') { // v34 a conifer bough: a flat fan of twigs, each lined on both sides with short needles
+      const all = stems.slice(0, 1); const ts = Math.max(3, Math.round(tw * 0.62)); for (const sd of [1, -1]) for (let i = 0; i < ts; i++) { const t = 0.12 + 0.82 * (i + 0.5 * (sd > 0) + 0.35 * rng()) / ts, q = main(t), a = sd * rng.range(0.7, 1), l = 122 * (1 - 0.72 * t) * rng.range(0.75, 1.1), side = path(q[0], q[1], a, l, -sd * 0.4); all.push([side, 2 * (1 - 0.4 * t), 0.9]); if (l > 62) for (const k of [0.38, 0.62]) { const e = side(k + 0.1 * rng.signed()), o = (rng() < 0.5 ? 1 : -1); all.push([path(e[0], e[1], a + o * 0.65, l * 0.32, -o * 0.3), 1.3, 0.8]); } }
+      g.lineCap = 'round'; for (const [f, w] of all) { g.strokeStyle = hsl(24, 24, 22); g.lineWidth = w; g.beginPath(); for (let i = 0; i <= 12; i++) { const q = f(i / 12); if (i) g.lineTo(q[0], q[1]); else g.moveTo(q[0], q[1]); } g.stroke(); recordTwig(Array.from({ length: 13 }, (_, i) => f(i / 12)), w); }
+      const len = 9.5 * Math.sqrt(60 / Math.max(20, Bo.leaves ?? 60)), L = []; for (const [f] of all) { const a = f(0), b = f(1), D = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.ceil(D / 2.9); for (let i = 1; i <= n; i++) for (const sd of [1, -1]) L.push([f, i / n, sd, rng()]); } L.sort((a, b) => a[3] - b[3]);
+      for (const [f, t, sd, z] of L) { const q = f(t), e = f(Math.min(1, t + 0.03)), b = f(Math.max(0, t - 0.03)), a = Math.atan2(e[0] - b[0], b[1] - e[1]) + sd * (0.85 - 0.5 * t ** 6) + rng.signed() * 0.16, l = len * rng.range(0.8, 1.15) * (1 - 0.3 * t); needle(q[0], q[1], q[0] + Math.sin(a) * l, q[1] - Math.cos(a) * l, 1.7, hue + rng.signed() * 6, 42, 13 + 22 * z + 6 * t, 0.05 + 0.95 * z); }
+      return;
     }
     const per = N / stems.length;
     for (const [f, , k] of stems) for (let i = 0; i < per; i++) {

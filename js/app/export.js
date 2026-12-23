@@ -10,12 +10,16 @@ import { spriteOpt, bakeSprite, spriteKey, OCTA_GLSL } from './bake.js';
 import { ensureLods, refreshLodButtons, updateStats, LOD_SCREEN } from './view.js';
 import { bakeClose, CLOSE_GLSL } from './leafclose.js';
 import { packGLB } from './packglb.js';
+import { canCut } from './destruct.js';
+import { chopExport } from './chopexport.js';
+import { packOpt, buildPack, openPack } from './pack.js';
 import { makeZip } from '../core/zip.js';
 import { WIND_ENCODING } from '../core/tree.js';
 import { collisionFor, pivotData, unityWindColors } from './collision.js';
 import { png16rgba, png8rgba } from '../core/png.js';
 
-export const opt = { limbPivots: true, closeUp: false, packed: false, texSize: 0, jpeg: false, windLoop: false, loopSeconds: 4, exportName: '', colorData: 'ao', splitLods: false, bakePatch: true, collision: 'capsules', colLevel: 1, colMinR: 0.04, colMax: 24, foliageCol: 'none', shadowProxy: true, pivotPainter: false };
+export { savePack };
+export const opt = { chopSets: 0, chopFine: 1, limbPivots: true, closeUp: false, packed: false, texSize: 0, jpeg: false, windLoop: false, loopSeconds: 4, exportName: '', colorData: 'ao', splitLods: false, bakePatch: true, collision: 'capsules', colLevel: 1, colMinR: 0.04, colMax: 24, foliageCol: 'none', shadowProxy: true, pivotPainter: false };
 let downloads = null;
 try { window.claude?.use?.('downloads').then((d) => { downloads = d; }).catch(() => {}); } catch { /* not in Claude */ }
 // plain copy for GLTFExporter: no shader patches, no preview-only userData (it would land in glTF extras).
@@ -83,6 +87,21 @@ function loopClip(meshes) {
   });
   return new THREE.AnimationClip('WindLoop', opt.loopSeconds, tracks);
 }
+async function saveZip(name, files) {
+  const zip = makeZip(files);
+  const blob = new Blob([zip], { type: 'application/zip' });
+  if (!downloads && window.claude?.use) { try { downloads = await window.claude.use('downloads'); } catch { /* ignore */ } }
+  if (downloads) {
+    try { await downloads.save({ filename: `${name}.zip`, data: blob }); toast(`Saved ${name}.zip`); }
+    catch (e) { if (e?.code !== 'declined') toast(`Save failed: ${e?.message || e?.code}`, true); }
+  } else {
+    const url = URL.createObjectURL(blob); const link = el('a', { href: url, download: `${name}.zip` }); document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+    toast(`Exported ${name}.zip (${(zip.length / 1024).toFixed(0)} KB)`);
+  }
+}
+const savePack = async (picks) => { // v31
+  const name = slug(packOpt.name) || 'pack', q = await buildPack(picks, name, packOpt.cell, exportMaterial, (t) => { $('#busy').textContent = `Building ${t}…`; }); await saveZip(name, [{ name: `${name}.glb`, data: await glbOf(q.scene) }, ...q.files, { name: 'pack.json', data: JSON.stringify(q.json, null, 1) }]);
+};
 const glbOf = async (scene) => { try { return await toGLB(scene); } finally { matCache = new Map(); } };
 export async function exportAsset() {
   const a = state.asset; if (!a) return toast('Nothing to export', true);
@@ -161,6 +180,10 @@ export async function exportAsset() {
       const col = collisionFor(a, name, opt);
       if (col.json.meshes) { files.push({ name: `${name}_collision.glb`, data: await glbOf(col.scene) }, { name: 'collision.json', data: JSON.stringify(col.json, null, 1) }); manifest.collision = { file: `${name}_collision.glb`, json: 'collision.json', capsules: col.json.capsules.length, meshes: col.json.meshes, tris: col.json.tris }; }
     }
+    if (+opt.chopSets > 0 && a.skeleton && canCut(a)) { // v31 pre-cut sets
+      const ch = chopExport(a, name, +opt.chopSets, +opt.chopFine || 1, exportMaterial); files.push({ name: `${name}_chop.glb`, data: await glbOf(ch.scene) }, { name: 'chop.json', data: JSON.stringify(ch.json, null, 1) });
+      manifest.chop = { file: `${name}_chop.glb`, json: 'chop.json', sets: ch.json.sets.map((q) => ({ set: q.set, node: q.node, pieces: q.pieces.length, bonds: q.bonds.length, tris: q.pieces.reduce((n, x) => n + x.tris, 0) })) };
+    }
     if (opt.shadowProxy && a.shadowProxy) {
       const sp = a.shadowProxy(), g = new THREE.Group(); g.name = `${name}_shadow`;
       const sm = new THREE.MeshBasicMaterial({ color: 0x404040 }); sm.name = 'shadow_only';
@@ -177,16 +200,7 @@ export async function exportAsset() {
     files.push({ name: 'manifest.json', data: JSON.stringify(manifest, null, 2) });
     if (a.lods.flat().some((p) => p.materials?.userData?.foliage || [].concat(p.materials).some((m) => m?.userData?.foliage))) files.push({ name: 'foliage_fragment.glsl', data: `// DynamicPlants foliage shading for MeshStandardMaterial (three.js). Needs from the vertex stage:\n//   varying float vFolH = sqrt(_WIND.a)  (0 root → 1 tip)   varying vec3 vFolW = world position\n// uniforms: uTrans (translucency, ${windU.uTrans.value.toFixed(2)} here), uDew (${windU.uDew.value.toFixed(2)}), uSheen (${windU.uSheen.value.toFixed(2)}), uSunV (view-space dir to sun), uSunC (sun colour × intensity / π)\nvarying float vFolH;\nvarying vec3 vFolW;\nuniform float uTrans;\nuniform float uDew;\nuniform float uSheen;\nuniform vec3 uSunV;\nuniform vec3 uSunC;\n${FOL_FRAG}\n` });
     if (hasWind) files.push({ name: 'wind_vertex.glsl', data: `// DynamicPlants wind v2 — three.js / GLSL ES 3.0 vertex snippet.\n// uBody: 0 grass and flowers, 2 tree wood, 3 tree leaf cards, 4 hanging strands (willow; there _WIND.r runs 0 at the twig to 0.86 at the tip).\n// 1) declare: attribute vec4 wind (the _WIND attribute), pivA and pivB (_PIVA / _PIVB, trees: xyz = a limb's joint, w = 1 - how far out on it; uPivot 1 when present, else 0) + the uniforms below; uAmp = plant height in metres.\n// 2) add the functions before main(); 3) insert the block after #include <begin_vertex>.\n// Defaults: uWind 1, uDir (1,0,0.35), uGust 0.7, uGustScale 1/6, uGustSpeed 2.2, uFlutter 1, uFlutterSpeed 1, uBend 1.\n// uBody: ${a.lods[0].map((p) => [].concat(p.materials)[0]?.userData?.windBody?.value || 0).reduce((x, y) => Math.max(x, y), 0)} for this asset (0 = grass, flowers, underwater; 1 = the plant bends as one body and only branch sway / leaf flutter use the per-vertex phase; 2 = trees: as 1, and _WIND.g alone is the branch-sway weight — it already holds each limb's share, so a limb moves with its parent where they join).\n// Interaction: uTouch = world point to push away from (player / cursor), uTouchStr 0..1 (ease it for spring-back), uTouchR radius (m).\nattribute vec4 wind;\n${WIND_UNIFORMS}${WIND_FUNCS}\n// --- after <begin_vertex> ---${WIND_GLSL(false)}\n` });
-    const zip = makeZip(files);
-    const blob = new Blob([zip], { type: 'application/zip' });
-    if (!downloads && window.claude?.use) { try { downloads = await window.claude.use('downloads'); } catch { /* ignore */ } }
-    if (downloads) {
-      try { await downloads.save({ filename: `${name}.zip`, data: blob }); toast(`Saved ${name}.zip`); }
-      catch (e) { if (e?.code !== 'declined') toast(`Save failed: ${e?.message || e?.code}`, true); }
-    } else {
-      const url = URL.createObjectURL(blob); const link = el('a', { href: url, download: `${name}.zip` }); document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
-      toast(`Exported ${name}.zip (${(zip.length / 1024).toFixed(0)} KB)`);
-    }
+    await saveZip(name, files);
   });
 }
 
@@ -212,12 +226,14 @@ export function openExport() {
     B.text('Thinnest collision limb (m radius)', opt, 'colMinR');
     B.text('Most collision shapes (cheaper physics)', opt, 'colMax');
     B.select('Foliage collision', opt, 'foliageCol', [['none', 'None (walk-through)'], ['hull', 'One convex hull'], ['spheres', 'Spheres per leaf clump']]);
+    if (canCut(a)) { B.select('Chop sets: pre-cut pieces with collision', opt, 'chopSets', [[0, 'None'], [1, '1'], [3, '3 different ways'], [5, '5 different ways']]); B.select('Chop pieces', opt, 'chopFine', [[0.5, 'Few, large'], [1, 'Normal'], [2, 'Many, small']]); }
     B.check('Shadow proxy (_shadow.glb)', opt, 'shadowProxy');
     B.check('Pivot Painter wind data (TEXCOORD_1 + textures)', opt, 'pivotPainter');
   }
   if (a.lods[0].some((p) => p.geom.wind)) { B.check('Baked wind loop (blend shapes + "WindLoop" clip, LOD0)', opt, 'windLoop'); B.note('Plays our wind in any engine with no custom shader: one blend shape per frame, looping seamlessly. Uses the Wind panel as it is now. Adds roughly frames × vertices × 12 bytes.'); }
   if (a.flowers) { B.check('Also bake the whole patch into one mesh (_patch.glb)', opt, 'bakePatch'); B.note('Flowers export as variant meshes + <code>instances.json</code> (position, yaw, scale, tint per instance) for instanced rendering.'); }
   B.note(`${a.optLog || ''}<br>LODs are generated now; any level that saves less than 20% over the previous one is dropped.`);
+  B.buttons(['🌳 Several species in one shared pack…', () => { closeExport(); openPack(savePack); }]);
   B.buttons(['Cancel', closeExport], ['Download .zip', exportAsset, 'primary']);
   document.body.append(el('div', { class: 'scrim', id: 'exportScrim', onclick: closeExport }), box);
 }

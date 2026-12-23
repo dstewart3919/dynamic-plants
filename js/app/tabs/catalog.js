@@ -111,7 +111,7 @@ export function catalogTab({ id, presets, first, what, growing, note, look = { t
     windSection(B);
     regenIfStale(id, re);
   };
-  return { panel, presets: () => Object.keys(presets), build: (name) => build({ species: name, ...structuredClone(presets[name]) }) };
+  return { keep: { live: () => P, name: (p) => p.species, base: (n) => presets[n] && { species: n, ...structuredClone(presets[n]) } }, panel, presets: () => Object.keys(presets), build: (name) => build({ species: name, ...structuredClone(presets[name]) }) };
 }
 
 export const fernsTab = catalogTab({ id: 'ferns', presets: FERN_PRESETS, first: 'Lady fern', what: 'ferns and fern allies', growing: 'Growing ferns…', note: 'Fronds are a stalk with leaflet pairs; tree ferns and cycads put the crown on a trunk.' });

@@ -79,4 +79,4 @@ function panelUnderwater(B) {
   regenIfStale('underwater', re);
 }
 
-export const underwaterTab = { panel: panelUnderwater, underwater: true, presets: () => Object.keys(AQUATIC_PRESETS), build: (name) => buildUnderwater({ species: name, ...structuredClone(AQUATIC_PRESETS[name]) }) };
+export const underwaterTab = { keep: { live: () => aquaP, name: (p) => p.species, base: (n) => AQUATIC_PRESETS[n] && { species: n, ...structuredClone(AQUATIC_PRESETS[n]) } }, panel: panelUnderwater, underwater: true, setOcean, oceanOpt, presets: () => Object.keys(AQUATIC_PRESETS), build: (name) => buildUnderwater({ species: name, ...structuredClone(AQUATIC_PRESETS[name]) }) };

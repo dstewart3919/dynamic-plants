@@ -3,12 +3,12 @@ import { $, builder } from './dom.js';
 import { state } from './state.js';
 import { windU, windState, applyWind } from './shading.js';
 import { touch, setUnderwaterLook, sunState, placeSun } from './viewport.js';
-import { setOcean } from './ocean.js';
 import { showAsset, frameAsset } from './view.js';
 import { spriteOpt } from './bake.js';
 import { WIND_ENCODING } from '../core/tree.js';
 
 // tabs register { panel(B), underwater? }; main.js registers them
+let wet = null; // the underwater tab, once visited (it brings the ocean with it)
 export const TABS = {};
 export const registerTab = (id, tab) => { TABS[id] = tab; };
 export function renderPanel() {
@@ -17,7 +17,7 @@ export function renderPanel() {
   { const B = builder(p); tab.panel(B); spriteSection(B); }
   // order matters: the ocean holds whatever fog is current while it is on, so it must let go before the underwater
   // look restores the studio fog (else the underwater fog came back on the other tabs: the blue tint bug, v19)
-  if (tab.underwater) { setUnderwaterLook(true); setOcean(true); } else { setOcean(false); setUnderwaterLook(false); }
+  if (tab.underwater) { setUnderwaterLook(true); tab.setOcean(true); wet = tab; } else { wet?.setOcean(false); setUnderwaterLook(false); }
   for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('on', b.dataset.tab === state.tab);
 }
 

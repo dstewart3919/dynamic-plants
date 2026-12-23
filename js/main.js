@@ -1,29 +1,28 @@
 // DynamicPlants — procedural trees, bushes, flowers, grass and underwater plants for games. three.js front end.
 // Layout: core/ = pure-JS generators (no three) · app/ = viewport, shading, bakers, export, panels · app/tabs/ = one file per tab.
-import { $, busy } from './app/dom.js';
+import { $, busy, toast } from './app/dom.js';
 import { state } from './app/state.js';
 import { scene, camera, controls, startLoop, frame } from './app/viewport.js';
 import { showAsset, applyWire, frameAsset, ensureLods } from './app/view.js';
-import { openBrowser } from './app/browser.js';
-import { oceanOpt } from './app/ocean.js';
-import { exportAsset, openExport } from './app/export.js';
 import { TABS, registerTab, renderPanel } from './app/panels.js';
 import { treesTab, bushesTab } from './app/tabs/foliage.js';
-import { flowersTab } from './app/tabs/flowers.js';
-import { grassTab } from './app/tabs/grass.js';
-import { underwaterTab } from './app/tabs/underwater.js';
-import { alienTab } from './app/tabs/alien.js';
-import { fernsTab, mushroomsTab, mossTab, cropsTab, tropicalTab, climbersTab, leavesTab } from './app/tabs/catalog.js';
-import { togglePerf } from './app/perf.js';
-import { selfTest } from './app/selftest.js';
+import { toggleSlice, toggleBlast, resetTree } from './app/destruct.js';
+import { openSaved, openPlant } from './app/share.js';
 
-registerTab('trees', treesTab);
-registerTab('bushes', bushesTab);
-registerTab('flowers', flowersTab);
-registerTab('grass', grassTab);
-registerTab('underwater', underwaterTab);
-registerTab('alien', alienTab);
-for (const [id, tab] of Object.entries({ ferns: fernsTab, mushrooms: mushroomsTab, moss: mossTab, crops: cropsTab, tropical: tropicalTab, climbers: climbersTab, leaves: leavesTab })) registerTab(id, tab); // v22 catalogue tabs
+// v31 faster start: only what the first tree needs is loaded with the page. The other tabs, the exporter, the preset
+// browser and the tests come when they are asked for, or quietly once the first plant is on screen.
+const catalog = (k) => () => import('./app/tabs/catalog.js').then((m) => m[k]);
+const LATER = {
+  flowers: () => import('./app/tabs/flowers.js').then((m) => m.flowersTab), grass: () => import('./app/tabs/grass.js').then((m) => m.grassTab),
+  underwater: () => import('./app/tabs/underwater.js').then((m) => m.underwaterTab), alien: () => import('./app/tabs/alien.js').then((m) => m.alienTab),
+  ferns: catalog('fernsTab'), mushrooms: catalog('mushroomsTab'), moss: catalog('mossTab'), crops: catalog('cropsTab'), tropical: catalog('tropicalTab'), climbers: catalog('climbersTab'), leaves: catalog('leavesTab'),
+};
+const loading = {};
+const loadTab = (id) => (loading[id] ??= LATER[id] ? LATER[id]().then((tab) => { registerTab(id, tab); if (state.tab === id) renderPanel(); }).catch((e) => { delete loading[id]; toast(`This tab could not load (${e.message}). Try again.`, true); }) : Promise.resolve());
+registerTab('trees', treesTab); registerTab('bushes', bushesTab);
+for (const id of Object.keys(LATER)) registerTab(id, { later: true, panel(B) { B.note('Loading…'); loadTab(id); } });
+const loadAll = () => Promise.all([...Object.keys(LATER).map(loadTab), exporter(), browser()]);
+const exporter = () => import('./app/export.js'), browser = () => import('./app/browser.js');
 
 for (const b of document.querySelectorAll('#tabs button')) b.addEventListener('click', () => {
   state.tab = b.dataset.tab;
@@ -33,15 +32,23 @@ for (const b of document.querySelectorAll('#tabs button')) b.addEventListener('c
 $('#btnWire').addEventListener('click', (e) => { state.wire = !state.wire; e.currentTarget.classList.toggle('on', state.wire); applyWire(); });
 $('#btnUV').addEventListener('click', (e) => { state.checker = !state.checker; e.currentTarget.classList.toggle('on', state.checker); showAsset(); });
 $('#btnFrame').addEventListener('click', () => frameAsset());
-$('#btnExport').addEventListener('click', () => openExport());
-$('#btnBrowse').addEventListener('click', () => openBrowser());
+$('#btnExport').addEventListener('click', () => exporter().then((m) => m.openExport()));
+$('#btnBrowse').addEventListener('click', async () => { await loadTab(state.tab); (await browser()).openBrowser(); });
 $('#btnAutoLod').addEventListener('click', (e) => { const btn = e.currentTarget; busy('Building LODs…', () => { state.autoLod = !state.autoLod; btn.classList.toggle('on', state.autoLod); const a = state.asset; if (a && state.autoLod) ensureLods(a); showAsset(); }); });
 $('#btnLods').addEventListener('click', () => busy('Building LODs…', () => { const a = state.asset; if (!a) return; ensureLods(a); state.viewLod = a.lods.length - 1; showAsset(); }));
-$('#btnSpeed').addEventListener('click', (e) => e.currentTarget.classList.toggle('on', togglePerf()));
+$('#btnSpeed').addEventListener('click', async (e) => { const b = e.currentTarget; b.classList.toggle('on', (await import('./app/perf.js')).togglePerf()); });
+
+$('#btnSaved').addEventListener('click', async () => { await loadTab(state.tab); openSaved(loadTab); });
+window.addEventListener('hashchange', () => { if (location.hash.startsWith('#p=')) openPlant(location.hash, loadTab); });
+$('#btnSlice').addEventListener('click', () => toggleSlice());
+for (const k of ['small', 'large']) $(`#btnBlast${k}`).addEventListener('click', () => toggleBlast(k));
+$('#btnRestore').addEventListener('click', () => resetTree());
 
 startLoop();
 const startTab = (location.hash || '').slice(1).replace('foliage', 'trees');  // #trees | #bushes | #flowers | #grass | #underwater
 if (TABS[startTab]) state.tab = startTab;
-renderPanel();
-window.__foundry = { ocean: oceanOpt, state, scene, camera, controls, tabs: TABS, exportAsset, frame, selfTest };
+if (!location.hash.startsWith('#p=')) renderPanel(); else openPlant(location.hash, loadTab).then((ok) => { if (!ok) renderPanel(); });
+const selfTest = async (o) => { await loadAll(); return (await import('./app/selftest.js')).selfTest(o); };
+window.__foundry = { get ocean() { return TABS.underwater.oceanOpt; }, state, scene, camera, controls, tabs: TABS, exportAsset: async () => (await exporter()).exportAsset(), frame, selfTest, loadAll };
+{ const wait = () => (state.asset ? setTimeout(loadAll, 700) : setTimeout(wait, 200)); wait(); }
 if (new URLSearchParams(location.search).has('selftest')) setTimeout(() => selfTest(), 500);

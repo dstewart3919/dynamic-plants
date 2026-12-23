@@ -24,6 +24,7 @@ export const windU = {
   uOcean: { value: 0 }, uUnder: { value: 0 }, uWaterY: { value: 3 }, uOL: { value: new THREE.Vector4(500, 68, 9.4, 128) }, uCausP: { value: new THREE.Vector4(0.01, 3, 6, 0.85) },
   uSunRefr: { value: new THREE.Vector3(0, 1, 0) }, uSigmaT: { value: new THREE.Vector3(0.3, 0.056, 0.043) }, uUwCol: { value: new THREE.Vector3(0.05, 0.4, 0.65) }, uCausK: { value: 1 },
   uOG1: { value: null }, uOG2: { value: null }, uHess1: { value: null }, uHess2: { value: null },
+  uWet: { value: 0 }, // rain-wet surfaces (v31)
   uPomEdge: { value: 0.7 }, // parallax fades below this cosine between surface and eye (v29)
   uBake: { value: 0 }, // while photographing far-away images (v28): 1 = own colour, 2 = surface direction
   uCloseUp: { value: 1 }, // close-up leaf detail (v27; 0 while baking)
@@ -303,15 +304,26 @@ export function farMaterial(mat) {
   if (f.map !== mat.map) { f.map = mat.map; f.needsUpdate = true; }
   f.color.copy(mat.color); f.wireframe = mat.wireframe; return f;
 }
+// v34, preview only. Wet limbs hang a little lower. A loose piece of tree carries −(how easily it gives) in wind.a and how far
+// the crush has got in lodF.y: thin limbs and leaves that sink into the ground are laid flat on it and pushed outward
+const CRUSH = `
+#ifndef WIND_FAR
+  if (uWet > 0.0 && uBody > 1.5) transformed.y -= uWet * wind.g * uAmp * 0.022;
+  if (wind.a < 0.0 && lodF.y > 0.0) { vec4 wP = modelMatrix * vec4(transformed, 1.0); float give = -wind.a, soft = 0.12 * give + 0.01, y0 = wP.y;
+    if (y0 < soft) { float on = lodF.y * smoothstep(0.02, 0.5, give), q = y0 > -soft ? (y0 + soft) * (y0 + soft) / (4.0 * soft) : 0.0, lay = 0.015 + 0.13 * give * exp(min(y0, 0.0) * 1.4);
+      vec2 o = (mat3(modelMatrix) * vec3(position.x, 0.0, position.z)).xz; wP.xz += o / max(length(o), 0.05) * min(max(0.0, -y0) * 0.5, 0.8) * on; wP.y = mix(y0, max(q, mix(q, lay, smoothstep(soft, -soft, y0))), on); transformed = transpose(mat3(modelMatrix)) * (wP.xyz - modelMatrix[3].xyz); } }
+#endif
+`;
 export function windify(mat, amp = 1, depth = false, foliage = false) {
   if (foliage) mat.userData.foliage = true;
   mat.userData.windAmp = mat.userData.windAmp || { value: amp };
   mat.userData.windBody = mat.userData.windBody || { value: 0 };
   mat.userData.windPivot = mat.userData.windPivot || { value: 0 };
   mat.onBeforeCompile = (sh) => {
-    if (!depth) sh.vertexShader = 'attribute vec2 lodF;\nvarying vec2 vLodF;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vLodF = lodF;'); // v30 per-tree fade in a forest (0, 0 = whole)
+    sh.vertexShader = 'attribute vec2 lodF;\nuniform float uWet;\n' + sh.vertexShader;
+    if (!depth) sh.vertexShader = 'varying vec2 vLodF;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vLodF = lodF;'); // v30 per-tree fade in a forest (0, 0 = whole)
     Object.assign(sh.uniforms, windU); sh.uniforms.uAmp = mat.userData.windAmp; sh.uniforms.uBody = mat.userData.windBody; sh.uniforms.uPivot = mat.userData.windPivot;
-    sh.vertexShader = 'attribute vec4 wind;\nattribute vec4 pivA;\nattribute vec4 pivB;\n' + WIND_UNIFORMS + WIND_FUNCS + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + WIND_GLSL(depth));
+    sh.vertexShader = 'attribute vec4 wind;\nattribute vec4 pivA;\nattribute vec4 pivB;\n' + WIND_UNIFORMS + WIND_FUNCS + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + WIND_GLSL(depth).replace(/wind\.a/g, 'max(wind.a, 0.0)') + CRUSH);
     if (!depth) { // winter: snow settles on up-facing surfaces (world-space normal)
       sh.uniforms.uSnow = windU.uSnow;
       if (mat.userData.foliage) {
@@ -319,10 +331,11 @@ export function windify(mat, amp = 1, depth = false, foliage = false) {
         sh.fragmentShader = 'varying float vFolH;\nvarying vec3 vFolW;\nvarying float vFolOwn;\nuniform float uTrans;\nuniform float uDew;\nuniform float uSheen;\nuniform vec3 uSunV;\nuniform vec3 uSunC;\nuniform vec3 uCrownC;\nuniform vec3 uCrownR;\nuniform float uCrownK;\nuniform float uLeafCover;\n' + sh.fragmentShader.replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n' + FOL_FRAG).replace('#include <alphatest_fragment>', LEAF_COVERAGE);
       }
       oceanPatch(sh);
-      sh.fragmentShader = 'varying vec2 vLodF;\nuniform float uSnow;\nuniform float uBake;\nuniform vec2 uLodKeep;\n' + sh.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n  if (uBake > 0.5) gl_FragColor = vec4(uBake < 1.5 ? diffuseColor.rgb : normal * 0.5 + 0.5, 1.0);').replace('void main() {', 'void main() {\n  { float lodD = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))); if (lodD < uLodKeep.x + vLodF.x || lodD >= uLodKeep.y + vLodF.y) discard; }').replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n  { vec3 wn = inverseTransformDirection(normal, viewMatrix); float sn = smoothstep(0.2, 0.75, wn.y) * uSnow; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.95, 0.98), sn); }');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  if (uWet > 0.0) { ' + (mat.userData.foliage ? 'diffuseColor.rgb = pow(max(diffuseColor.rgb, 0.0), vec3(1.0 + 0.32 * uWet)); roughnessFactor = mix(roughnessFactor, 0.5, 0.6 * uWet);' : 'diffuseColor.rgb *= 1.0 - 0.48 * uWet; roughnessFactor = mix(roughnessFactor, 0.3, 0.85 * uWet);') + ' } // bark drinks water and darkens; leaves turn deeper and shine');
+      sh.fragmentShader = 'varying vec2 vLodF;\nuniform float uWet;\nuniform float uSnow;\nuniform float uBake;\nuniform vec2 uLodKeep;\n' + sh.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n  if (uBake > 0.5) gl_FragColor = vec4(uBake < 1.5 ? diffuseColor.rgb : normal * 0.5 + 0.5, 1.0);').replace('void main() {', 'void main() {\n  { float lodD = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))); if (lodD < uLodKeep.x + vLodF.x || lodD >= uLodKeep.y + vLodF.y) discard; }').replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n  { vec3 wn = inverseTransformDirection(normal, viewMatrix); float sn = smoothstep(0.2, 0.75, wn.y) * uSnow; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.95, 0.98), sn); }');
     }
   };
-  mat.customProgramCacheKey = () => 'foundry-wind9' + (depth ? '-depth' : '') + (mat.userData.foliage ? '-fol' : '');
+  mat.customProgramCacheKey = () => 'foundry-wind11' + (depth ? '-depth' : '') + (mat.userData.foliage ? '-fol' : '');
   if (!depth) { // shadows sway too
     const d = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: mat.map || null, alphaTest: mat.alphaTest || 0, side: mat.side });
     d.userData.windAmp = mat.userData.windAmp; d.userData.windBody = mat.userData.windBody; d.userData.windPivot = mat.userData.windPivot; windify(d, amp, true); mat.userData.depthMat = d;
@@ -414,7 +427,9 @@ void pomApply(vec2 uv, vec3 pos, vec3 n, vec2 tx, vec2 ty, out vec2 outUv, out f
 }
 `;
 const POM_MAIN = `
-  vec2 pomUv = vMapUv, pomTx = dFdx(vMapUv), pomTy = dFdy(vMapUv); float pomShade = 1.0;
+  // v31 no visible repeats: slow noise over the wood (worked out per vertex, so free) decides between the tile and a shifted copy of it; only in the narrow
+  // band where they meet are both worked out
+  float pomMix = uPomVary > 0.0 ? smoothstep(0.46, 0.54, vPomN) : 0.0; vec2 pomUv2 = vMapUv + vec2(0.41, 0.63); vec2 pomUv = vMapUv, pomTx = dFdx(vMapUv), pomTy = dFdy(vMapUv); float pomShade = 1.0;
   {
   #ifdef FLAT_SHADED
     vec3 pomN = normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition)));
@@ -424,7 +439,9 @@ const POM_MAIN = `
   #ifdef DOUBLE_SIDED
     pomN *= gl_FrontFacing ? 1.0 : -1.0;
   #endif
-    pomApply(vMapUv, -vViewPosition, pomN, pomTx, pomTy, pomUv, pomShade);
+    if (pomMix < 0.98) pomApply(vMapUv, -vViewPosition, pomN, pomTx, pomTy, pomUv, pomShade);
+    if (pomMix > 0.02) { float sh2; vec2 o2; pomApply(pomUv2, -vViewPosition, pomN, pomTx, pomTy, o2, sh2); pomUv2 = o2; pomShade = pomMix < 0.98 ? mix(pomShade, sh2, pomMix) : sh2; if (pomMix > 0.5) { vec2 q = pomUv; pomUv = pomUv2; pomUv2 = q; pomMix = 1.0 - pomMix; } } else pomMix = 0.0;
+    if (pomMix < 0.02) pomMix = 0.0;
   }
 `;
 // Add parallax to a MeshStandardMaterial that has a map (and optionally a normal map). Composes with windify.
@@ -432,13 +449,14 @@ const POM_MAIN = `
 // heightTex: RG-packed 16-bit height (textures.js packHeight16).
 export function parallaxify(mat, heightTex, { scale = 0.04, shadow = 0.7, fade = 4.5 } = {}) {
   const prev = mat.onBeforeCompile, prevKey = mat.customProgramCacheKey;
-  mat.userData.pom = { uPomHeight: { value: heightTex }, uPomScale: { value: scale }, uPomShadow: { value: shadow }, uPomTexSize: { value: heightTex.image?.width || 512 }, uPomFade: { value: fade }, uPomEdge: windU.uPomEdge };
-  const mapChunk = THREE.ShaderChunk.map_fragment.replace('texture2D( map, vMapUv )', 'textureGrad( map, pomUv, pomTx, pomTy )');
-  const nrmChunk = THREE.ShaderChunk.normal_fragment_maps.replace('texture2D( normalMap, vNormalMapUv )', 'textureGrad( normalMap, pomUv, pomTx, pomTy )');
+  mat.userData.pom = { uPomHeight: { value: heightTex }, uPomScale: { value: scale }, uPomShadow: { value: shadow }, uPomTexSize: { value: heightTex.image?.width || 512 }, uPomFade: { value: fade }, uPomEdge: windU.uPomEdge, uPomVary: { value: 1 } };
+  const mapChunk = THREE.ShaderChunk.map_fragment.replace('texture2D( map, vMapUv )', '(pomMix > 0.0 ? mix(textureGrad(map, pomUv, pomTx, pomTy), textureGrad(map, pomUv2, pomTx, pomTy), pomMix) : textureGrad(map, pomUv, pomTx, pomTy))');
+  const nrmChunk = THREE.ShaderChunk.normal_fragment_maps.replace('texture2D( normalMap, vNormalMapUv )', '(pomMix > 0.0 ? mix(textureGrad(normalMap, pomUv, pomTx, pomTy), textureGrad(normalMap, pomUv2, pomTx, pomTy), pomMix) : textureGrad(normalMap, pomUv, pomTx, pomTy))');
   mat.onBeforeCompile = (sh, r) => {
     prev.call(mat, sh, r);
     Object.assign(sh.uniforms, mat.userData.pom, { uPomSun: windU.uSunV });
-    sh.fragmentShader = sh.fragmentShader.replace('void main() {', POM_FUNCS + 'void main() {')
+    sh.vertexShader = 'varying float vPomN;\nfloat pomH(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }\nfloat pomNz(vec3 p) { vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(mix(pomH(i), pomH(i + vec3(1, 0, 0)), f.x), mix(pomH(i + vec3(0, 1, 0)), pomH(i + vec3(1, 1, 0)), f.x), f.y), mix(mix(pomH(i + vec3(0, 0, 1)), pomH(i + vec3(1, 0, 1)), f.x), mix(pomH(i + vec3(0, 1, 1)), pomH(i + 1.0), f.x), f.y), f.z); }\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vPomN = pomNz(position * 1.15) * 0.7 + pomNz(position * 3.1 + 7.0) * 0.3;');
+    sh.fragmentShader = sh.fragmentShader.replace('void main() {', 'varying float vPomN;\nuniform float uPomVary;\n' + POM_FUNCS + 'void main() {')
       .replace('#include <map_fragment>', POM_MAIN + mapChunk + '\n  diffuseColor.rgb *= pomShade;')
       .replace('#include <normal_fragment_maps>', nrmChunk);
   };

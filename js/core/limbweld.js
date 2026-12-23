@@ -289,7 +289,13 @@ export function cutSockets(out, P, kids, o) {
     for (const p of Bx) { if (inPoly(p, A.F)) return true; for (let q = 0; q < A.F.length; q++) if (segDist(p, A.F[q], A.F[(q + 1) % A.F.length]) < gap) return true; }
     return false;
   };
-  { const keep = []; for (const s of socks) { const hit = keep.find((k) => near(k, s)); if (hit) { o.log?.(s.id, 'overlap'); } else keep.push(s); } socks = keep; }
+  // v31: a limb whose foot runs into a thicker neighbour is slid along the parent until it fits (at most a few of its own
+  // radii), and eases back onto its old course further out; only if there is no room does it keep the overlap
+  const slide = (k, s, d) => {
+    const W = k.wb.pts, L = [0]; for (let i = 1; i < W.length; i++) L.push(L[i - 1] + v3.dist(W[i], W[i - 1])); const reach = Math.max(7 * s.rc, Math.abs(d) * 3, Math.min(0.4 * L[L.length - 1], 12 * s.rc));
+    const wb = { ...k.wb, pts: W.map((p, i) => { const t = Math.min(1, L[i] / reach), w = 1 - t * t * (3 - 2 * t); return v3.add(p, v3.mul(s.Tp, d * w)); }) }, q = planSocket(P, wb, k.segs, o, out.pos.a); if (q) { q.id = k.id; q.uRep = k.uRep; q.Nf = k.segs; q.knee = k.knee !== false; } return q;
+  };
+  { const keep = [], by = new Map(kids.map((k) => [k.id, k])); for (let s of socks) { if (keep.some((k) => near(k, s))) { let r = null; for (const m of [0.8, -0.8, 1.6, -1.6, 2.4, -2.4, 3.3, -3.3, 4.4, -4.4]) { const q = slide(by.get(s.id), s, m * s.rc); if (q && !keep.some((k) => near(k, q))) { r = q; break; } } if (!r) { o.log?.(s.id, 'overlap'); continue; } s = r; } keep.push(s); } socks = keep; }
   const md = (j) => ((j % segs) + segs) % segs, rowOf = (y) => { let i = 0; while (i < P.n - 2 && S[i + 1] <= y) i++; return i; };
   // a point of the parent's own surface at column gx, arc length y: on the two triangles of the quad it falls in
   const surf = (gx, y) => {

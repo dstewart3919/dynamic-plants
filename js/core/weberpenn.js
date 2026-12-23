@@ -35,10 +35,13 @@ export function growWeberPenn(p) {
   const target = p.wpMaxNodes ?? 5000;
   let detail = p.wpDetail ?? 0.5, nodes = growWP(p, detail);
   for (let t = 0; t < 6 && nodes.length > target * 1.15; t++) { detail *= Math.pow(target / nodes.length, 0.85); nodes = growWP(p, detail); }
+  // v33: when that would strip nearly every side branch (Acer, Small pine), the cause is limbs that fork again and again.
+  // Fork them less instead, until the side branches can stay
+  if (detail < 0.1 * (p.wpDetail ?? 0.5) / 0.5) for (const fork of [0.6, 0.4, 0.25, 0.12]) { let d = p.wpDetail ?? 0.5, N = growWP(p, d, fork); for (let t = 0; t < 6 && N.length > target * 1.15; t++) { d *= Math.pow(target / N.length, 0.85); N = growWP(p, d, fork); } nodes = N; detail = d; if (d > 0.22) break; }
   nodes.wpLeaf.detail = +detail.toFixed(3);
   return nodes;
 }
-function growWP(p, detail) {
+function growWP(p, detail, fork = 1) {
   const W = { ...WP_DEF, ...p.wp }, rng = makeRng(p.seed * 41 + 3);
   const A = (k, l) => { const a = W[k] ?? WP_DEF[k]; return Array.isArray(a) ? (a[Math.min(3, l)] ?? 0) : a; };
   const L0 = Math.max(1, Math.min(4, Math.round(p.wpLevels ?? W.levels))), age = p.age ?? 1;
@@ -128,7 +131,7 @@ function growWP(p, detail) {
       // splits (baseSplits on the trunk's first segment, segSplits with error carry elsewhere)
       let ns = 0;
       if (L === 0 && i === 0 && W.baseSplits > 0) ns = W.baseSplits;
-      else if (A('segSplits', L) > 0) { const f = A('segSplits', L) + err; ns = Math.round(f); err = f - ns; }
+      else if (A('segSplits', L) > 0) { const f = A('segSplits', L) * (L ? fork : 1) + err; ns = Math.round(f); err = f - ns; }
       ns = Math.min(ns, 3);
       if (ns > 0) {
         const ang = (A('splitAngle', L) + rng.signed() * A('splitAngleV', L)) * D2R, az0 = rng() * Math.PI * 2;

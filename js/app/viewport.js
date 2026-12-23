@@ -74,7 +74,7 @@ export const touch = { on: false, over: false };
   canvas.addEventListener('pointerup', (e) => {
     if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 10) { last = null; return; }
     const now = performance.now(), dbl = last && now - last.t < 350 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 30; last = dbl ? null : { t: now, x: e.clientX, y: e.clientY };
-    if (!dbl) return;
+    if (!dbl || !controls.enabled || window.__destruct?.blast) return; // quick taps are blasts in that mode
     const r = canvas.getBoundingClientRect(); ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1); rc.setFromCamera(ndc, camera);
     const h = rc.intersectObject(assetRoot, true)[0]; if (!h) return;
     fly = { t: 0, a: camera.position.clone(), ta: controls.target.clone(), tb: h.point.clone(), b: h.point.clone().addScaledVector(rc.ray.direction, -Math.max(0.3, h.distance * 0.3)) };
