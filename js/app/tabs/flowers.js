@@ -101,4 +101,4 @@ function panelFlowers(B) {
   regenIfStale('flower', re);
 }
 
-export const flowersTab = { panel: panelFlowers, presets: () => Object.keys(FLOWER_PRESETS), build: (name) => buildFlowers({ species: name, ...structuredClone(FLOWER_PRESETS[name]) }) };
+export const flowersTab = { keep: { live: () => flowerP, name: (p) => p.species, base: (n) => FLOWER_PRESETS[n] && { species: n, ...structuredClone(FLOWER_PRESETS[n]) } }, panel: panelFlowers, presets: () => Object.keys(FLOWER_PRESETS), build: (name) => buildFlowers({ species: name, ...structuredClone(FLOWER_PRESETS[name]) }) };

@@ -120,7 +120,11 @@ export function setLeafKind(mat, spec) { const a = spec?.aspect ?? 0.5, proc = s
 // v28 close-up bark: past the bark tile's own sharpness, a finer tile of cracks, grain and lichen crust fades in, with relief
 let barkFine = null;
 function barkFineTex() {
-  if (barkFine) return barkFine;
+  if (barkFine) return barkFine; // a flat stand-in now (no effect), the real one once the page has settled: 0.2 s nobody waits for
+  const flat = cv(4, 4), fg = flat.getContext('2d'); fg.fillStyle = 'rgb(128,128,0)'; fg.fillRect(0, 0, 4, 4); barkFine = new THREE.CanvasTexture(flat); barkFine.wrapS = barkFine.wrapT = THREE.RepeatWrapping; barkFine.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  setTimeout(() => { barkFine.dispose(); barkFine.image = barkFineCanvas(); barkFine.needsUpdate = true; }, 900); return barkFine;
+}
+function barkFineCanvas() {
   const W = 512, c = cv(W, W), g = c.getContext('2d'), im = g.createImageData(W, W), rng = makeRng(5);
   const cells = (nx, ny) => { const P = new Float32Array(nx * ny * 2).map(() => rng()); return (x, y) => { const X = x * nx, Y = y * ny, i = Math.floor(X), j = Math.floor(Y); let a = 9, b = 9; for (let v = -1; v <= 1; v++) for (let u = -1; u <= 1; u++) { const o = ((((j + v) % ny) + ny) % ny * nx + (((i + u) % nx) + nx) % nx) * 2, dx = i + u + P[o] - X, dy = j + v + P[o + 1] - Y, d = Math.sqrt(dx * dx + dy * dy); if (d < a) { b = a; a = d; } else if (d < b) b = d; } return [a, b - a]; }; };
   const plate = cells(9, 5), flake = cells(26, 13), grain = cells(90, 40), crust = cells(7, 7), dots = cells(46, 46), T = Math.PI * 2;
@@ -129,7 +133,7 @@ function barkFineTex() {
     const crack = 1 - Math.min(1, p * 5), fine = 1 - Math.min(1, f * 4.5), L = Math.max(0, Math.min(1, (0.42 - c0 + 0.05 * Math.sin(T * (u * 11 + v * 7))) * 9)) * (0.6 + 0.4 * Math.min(1, d1 * 4));
     im.data[o] = 255 * Math.max(0, Math.min(1, 0.6 - 0.5 * crack - 0.2 * fine + 0.12 * (1 - f0) - 0.1 * gr + 0.1 * L * (1 - d0) + 0.03 * n)); im.data[o + 1] = 255 * Math.max(0, Math.min(1, 0.55 - 0.26 * crack - 0.12 * fine + 0.1 * (0.5 - gr) + 0.08 * (n - 0.5))); im.data[o + 2] = 255 * L; im.data[o + 3] = 255;
   }
-  g.putImageData(im, 0, 0); barkFine = new THREE.CanvasTexture(c); barkFine.wrapS = barkFine.wrapT = THREE.RepeatWrapping; barkFine.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy()); return barkFine;
+  g.putImageData(im, 0, 0); return c;
 }
 export function closeBark(mat, rough = 1) { // after parallaxify and ageBark
   const U = { uBarkFine: { value: barkFineTex() }, uBarkRough: { value: rough } }, prev = mat.onBeforeCompile, key = mat.customProgramCacheKey;

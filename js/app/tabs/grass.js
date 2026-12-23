@@ -186,4 +186,4 @@ function panelGrass(B) {
   regenIfStale('grass', re);
 }
 
-export const grassTab = { panel: panelGrass, presets: () => Object.keys(GRASS_PRESETS), build: (name) => buildGrassPatch({ species: name, ...GROUND_UI, ...structuredClone(GRASS_PRESETS[name]) }) };
+export const grassTab = { keep: { live: () => grassP, name: (p) => p.species, base: (n) => GRASS_PRESETS[n] && { species: n, ...GROUND_UI, ...structuredClone(GRASS_PRESETS[n]) } }, panel: panelGrass, presets: () => Object.keys(GRASS_PRESETS), build: (name) => buildGrassPatch({ species: name, ...GROUND_UI, ...structuredClone(GRASS_PRESETS[name]) }) };

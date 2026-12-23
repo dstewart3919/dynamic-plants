@@ -7,8 +7,10 @@ import { texFrom, windU, farMaterial } from './shading.js';
 import { toGeometry, triCount, vertCount, trisOf } from './geometry.js';
 import { spriteOpt, bakeSprite, spriteKey } from './bake.js';
 import { checkerCanvas } from '../textures.js';
+import { showWeather } from './weather.js';
 import { makeForest, shadowOnly } from './forest.js';
 
+export const showHooks = []; // called before another asset is shown (the destructible tree lets go)
 export const viewInfo = { forest: null }, lightShadows = { on: true };
 const checkerTex = texFrom(checkerCanvas(), true);
 const checkerMat = new THREE.MeshStandardMaterial({ map: checkerTex, roughness: 0.8 });
@@ -16,9 +18,10 @@ const checkerMat = new THREE.MeshStandardMaterial({ map: checkerTex, roughness: 
 // make `a` the current asset and show its LOD0
 export function setAsset(a) { state.asset = a; state.viewLod = 0; showAsset(); }
 export function showAsset({ frame = false } = {}) {
+  for (const f of showHooks) f();
   shadowsNow();
   for (const c of [...assetRoot.children]) { assetRoot.remove(c); c.traverse((o) => o.geometry?.dispose()); }
-  const a = state.asset; if (!a) return;
+  const a = state.asset; showWeather(a && !a.grove && !spriteOpt.view ? a : null); if (!a) return;
   state.viewLod = Math.min(state.viewLod, a.lods.length - 1);
   if (spriteOpt.view && (!a.sprite || a.sprite.key !== spriteKey(a))) a.sprite = bakeSprite(a);
   const auto = state.autoLod && a.lodsBuilt && !spriteOpt.view;

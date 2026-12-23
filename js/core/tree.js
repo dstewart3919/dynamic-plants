@@ -1,5 +1,7 @@
 // Tree & foliage generation: space colonization or 3D L-system -> node graph -> tube mesh + leaf cards.
 // Wind data is baked per vertex as vec4 (see WIND_ENCODING).
+import { FRUIT_OF } from './fruit.js';
+import { sagLimbs } from './sag.js';
 import { makeRng, shuffle, v3, Buf } from './rng.js';
 import { growIvy, ivyLeafQuads } from './ivy.js';
 import { growWeberPenn, WP_DEF } from './weberpenn.js';
@@ -1002,6 +1004,7 @@ function bakeColors(bark, leaves, leafVar, p, H, woodSamples = [], age = null, j
     occ *= 0.85 + 0.15 * Math.min(1, L[v * 3 + 1] / H);
     const a = (1 - ao * (1 - occ) * (flower ? 0.5 : 1)) * (S ? 0.74 + 0.36 * sm(0, 0.6, leaves.wind[v * 4]) : 1);
     const tint = flower ? [1, 1, 1] : [1 + 0.28 * tv, 1 + 0.1 * tv, 1 - 0.22 * tv];
+    if (!flower) { const sun = sm(0.35, 0.85, field ? cardOcc[Math.floor(v / 4)] : occ), k = (p.leafWear ?? 0.5) * 2; tint[0] *= 1 + k * (0.09 - 0.16 * sun); tint[1] *= 1 + k * (0.05 - 0.08 * sun); tint[2] *= 1 - k * 0.1 * (1 - sun); } // v34: shade leaves are thin and pale yellow-green, sun leaves thick and deep green
     for (let k = 0; k < 3; k++) lc[v * 3 + k] = Math.min(1, a * br * tint[k]);
   }
   leaves.color = lc;
@@ -1166,7 +1169,9 @@ export function wallMesh(p) {
 // grow the branch graph of a tree preset (mode 'sc' | 'ls' | 'rec' | 'whorl'; palms and succulents have their own builders)
 export function growTree(p) {
   if (p.mode === 'wall') return null;
-  return p.mode === 'ls' ? growLSystem(p) : p.mode === 'rec' ? growRecursive(p) : p.mode === 'whorl' ? growWhorl(p) : p.mode === 'wp' ? growWeberPenn(p) : growSpaceColonization(p);
+  const nodes = p.mode === 'ls' ? growLSystem(p) : p.mode === 'rec' ? growRecursive(p) : p.mode === 'whorl' ? growWhorl(p) : p.mode === 'wp' ? growWeberPenn(p) : growSpaceColonization(p);
+  if (p.mode === 'whorl' || p.trellis?.on || !nodes?.length) return nodes; // v34 (the whorled spruce has its own droop)
+  return sagLimbs(nodes, computeRadii(nodes, p), p.sag ?? 0.4);
 }
 export const generateTree = (p, lod = 0) => meshTree(growTree(p), p, lod);
 
@@ -1231,3 +1236,17 @@ export function layDown(g, R) {
 for (const [n, size, density, leaves, twigs] of [['Broadleaf (oak)', 0.95, 0.62, 30, 6], ['Autumn maple', 0.9, 0.6, 26, 5], ['Birch (tall)', 0.66, 0.65, 34, 6], ['L-system: ABOP tree', 0.8, 0.6, 28, 5], ['Ash (recursive)', 0.85, 0.65, 32, 6], ['Aspen (recursive)', 0.72, 0.62, 30, 6],
   ['London plane', 1.0, 0.6, 26, 5], ['European beech', 0.78, 0.7, 34, 6], ['Shagbark hickory', 0.85, 0.62, 28, 5], ['Baobab', 0.9, 0.7, 28, 5], ['Espalier pear (trellis)', 0.42, 0.6, 20, 4]]) Object.assign(TREE_PRESETS[n], { branch: { on: true, leaves, twigs }, crossedCards: false, leavesPerNode: 1, leafSize: size, leafDensity: density, cardOut: 0.4, normalBlend: 0.8 });
 TREE_PRESETS['Autumn maple'].leafHues = [-20, 2, 24, 10]; // red, orange, gold
+// v31 thin crowns: the Weber & Penn broadleaves had a few giant sprigs, Cork oak and Eucalyptus single tiny leaves
+for (const [n, size, density, leaves, twigs, more] of [['Cambridge oak (W&P)', 1.15, 0.6, 34, 6], ['Sassafras (W&P)', 1.15, 0.3, 26, 5], ['Black tupelo (W&P)', 1.2, 0.26, 34, 6], ['Silver birch (W&P)', 1.0, 0.3, 40, 7], ['Acer (maple) (W&P)', 1.0, 0.42, 26, 5],
+  ['California black oak (W&P)', 1.1, 0.3, 32, 6], ['Hill cherry (W&P)', 0.95, 0.32, 34, 6], ['Lombardy poplar (W&P)', 1.1, 0.26, 40, 7], ['Apple (W&P)', 0.9, 0.3, 34, 6], ['Quaking aspen (W&P)', 1.0, 0.28, 38, 6],
+  ['Cork oak', 0.72, 0.72, 40, 6, { leafMaxRadius: 0.04, leafStyle: 'proc', leafShapeName: 'elliptic', leafShape: structuredClone(LEAF_SHAPES.elliptic) }], ['Eucalyptus', 0.8, 0.75, 24, 5, { leafMaxRadius: 0.032 }]])
+  if (TREE_PRESETS[n]) Object.assign(TREE_PRESETS[n], { branch: { on: true, leaves, twigs }, sprigShape: null, crossedCards: false, leafSize: size, leafAspect: 1, leafDensity: density, cardOut: 0.4, normalBlend: 0.8 }, more || {});
+Object.assign(TREE_PRESETS['Rosemary'], { leafDensity: 0.85, leavesPerNode: 2, leafMaxRadius: Math.max(0.02, (TREE_PRESETS['Rosemary'].leafMaxRadius || 0) * 1.6) }); Object.assign(TREE_PRESETS['Creosote bush'], { leafDensity: 0.7, leavesPerNode: 2 }); Object.assign(TREE_PRESETS['Fern clump'], { leafDensity: 0.75 });
+for (const [n, b1, b2, d] of [['Cambridge oak (W&P)', 50, 40, 1], ['Silver birch (W&P)', 46, 60, 0.6]]) { const q = TREE_PRESETS[n]; q.wp.branches[1] = b1; q.wp.branches[2] = b2; q.wpDetail = d; if (b1 === 50) Object.assign(q.wp, { curveV: [70, 120, 140, 60], splitAngle: [24, 30, 30, 0], segSplits: [0.3, 0, 0, 0], length: [1, 0.42, 0.45, 0.2] }); } // the oak forked so much that the node limit threw its side branches away // the paper's counts are for full twig levels we fold into cards
+Object.assign(TREE_PRESETS['Cambridge oak (W&P)'], { seed: 8 }); Object.assign(TREE_PRESETS['Acer (maple) (W&P)'], { seed: 5 }); Object.assign(TREE_PRESETS['Small pine (W&P)'], { wpMaxNodes: 3400 });
+// v31 what each tree bears
+for (const [n, p] of Object.entries(TREE_PRESETS)) { const f = !BUSH_PRESETS.includes(n) && !['succ', 'wall', 'palm'].includes(p.mode) && p.leaves !== false && !['anime', 'puff'].includes(p.canopy) && FRUIT_OF.find(([re]) => re.test(n)); if (f) p.fruit = { on: true, kind: f[1], count: f[2], size: f[3] }; }
+// v34 lighter conifers: single leafy branch cards of needles in place of crossed pairs of small sprays
+for (const [n, size, cards, leaves, twigs] of [['Balsam fir (W&P)', 1.05, 1250, 74, 9], ['Douglas fir (W&P)', 1.35, 1250, 74, 9], ['European larch (W&P)', 0.95, 1150, 64, 8], ['Small pine (W&P)', 0.85, 900, 64, 8]]) Object.assign(TREE_PRESETS[n], { branch: { on: true, leaves, twigs }, crossedCards: false, leafCards: cards, leafSize: size, leafAspect: 0.9, cardOut: 0.3 });
+for (const n of ['Balsam fir (W&P)', 'Douglas fir (W&P)', 'European larch (W&P)', 'Small pine (W&P)']) TREE_PRESETS[n].fruit.count = 22;
+TREE_PRESETS['Bamboo (W&P)'].sag = 0.2;

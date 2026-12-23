@@ -167,7 +167,9 @@ const presetList = () => {
   for (const h of Object.keys(HABITAT_NAMES)) for (const f of [...lib.FAMILIES.values()].filter((x) => x.habitat === h).sort((a, b) => a.id.localeCompare(b.id)).slice(0, 2)) out.push(`${f.name} · ${f.id}`);
   return out;
 };
+const FIRST = { ...alienP };
 export const alienTab = {
+  keep: { live: () => alienP, name: (p) => p.family, base: (n) => lib?.FAMILIES.get(n) && { ...FIRST, family: n } },
   panel: panelAlien, ready: alienReady, presets: presetList,
   pick: (name) => { Object.assign(alienP, { family: name.split(' · ').pop(), seed: 7, world: 'none', habitat: 'all' }); renderPanel(); regenAlien(); },
   build: (name) => buildAlien({ ...alienP, family: name.split(' · ').pop(), seed: 7, world: 'none', detail: 0.4 }),

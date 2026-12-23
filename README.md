@@ -8,9 +8,13 @@ Procedural plants for game worlds, in the browser (three.js r160, no build step)
 - **Ferns, Mushrooms, Moss, Crops, Tropical, Climbers, Leaves:** 112 species with leaves as real geometry. Design a leaf once on the Leaves tab and use it on trees, bushes and the other plants.
 - **Close up:** sharper leaves, parallax between them, veins, twigs and fine bark fade in as you zoom. Double-tap to fly to a point.
 - **Performance:** a triangle budget, leaf cards trimmed to the leaf, light shadows, simpler shading for far trees, and forests of up to 500 trees that pick their own detail. The Speed button measures a frame.
+- **Destruction:** slice a tree with a drawn line, tap to set off a small or large blast, or fell it from pre-cut pieces. Real cuts with rings and grain inside, torn breaks, crowns that crush when they land.
+- **Season and weather:** fruit, nuts and cones in season, rain-wet bark with drips, falling leaves, limbs that sag under their weight and snow.
+- **Save and share:** keep a plant in the browser, or copy a link that opens the same plant.
 - **Wind:** a shared Wind v2 shader with gusts, bend, flutter, cursor push and snow. Exported as `wind_vertex.glsl`.
 - **LODs:** each level regenerates the plant at lower detail; the last level is a 4-card or octahedral impostor, or tuft cards. Auto LOD previews distance switching with a dithered cross-fade.
 - **Export:** a `.zip` with GLB (all LODs, optionally with our wind baked into a seamless blend-shape loop that any engine plays), optional per-LOD GLBs, collision capsules and hull, a shadow proxy, Pivot Painter-style wind data, `instances.json`, a merged patch, a sprite sheet, and parallax texture sets (albedo, OpenGL normal, 16-bit height, AO, roughness) plus leaf normal/translucency maps, shader snippets and a `manifest.json`. Materials are shared across LODs.
+- **More exports:** chop sets (pre-cut pieces with collision, mass and break points in `chop.json`) and a species pack (several species sharing one leaf sheet and bark set).
 
 ## Layout
 

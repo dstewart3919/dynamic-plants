@@ -36,7 +36,7 @@ export function branchCapsules(skel, { maxLevel = 1, minRadius = 0.04, max = 24 
   return caps;
 }
 // a convex frustum (8 sides, capped) around a capsule's axis: a valid convex collider in every engine
-function capsuleHull(c, sides = 8) {
+export function capsuleHull(c, sides = 8) {
   const a = V(c.a), b = V(c.b), d = b.clone().sub(a).normalize(), e1 = new THREE.Vector3().crossVectors(d, Math.abs(d.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0)).normalize(), e2 = new THREE.Vector3().crossVectors(d, e1);
   const pts = [];
   for (const [q, s] of [[a, -1], [b, 1]]) for (let k = 0; k < sides; k++) { const t = (k / sides) * Math.PI * 2; pts.push(q.clone().addScaledVector(e1, Math.cos(t) * c.r).addScaledVector(e2, Math.sin(t) * c.r).addScaledVector(d, s * c.r * 0.5)); }
