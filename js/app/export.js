@@ -4,16 +4,18 @@ import * as THREE from 'three';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { $, el, busy, toast, builder, slug } from './dom.js';
 import { state } from './state.js';
-import { windU, WIND_UNIFORMS, WIND_FUNCS, WIND_GLSL, FOL_FRAG, PARALLAX_GLSL } from './shading.js';
+import { windU, WIND_UNIFORMS, WIND_FUNCS, WIND_GLSL, FOL_FRAG, PARALLAX_GLSL, windPoseCPU } from './shading.js';
 import { toGeometry, vertCount, trisOf, bakePatch } from './geometry.js';
 import { spriteOpt, bakeSprite, spriteKey, OCTA_GLSL } from './bake.js';
 import { ensureLods, refreshLodButtons, updateStats, LOD_SCREEN } from './view.js';
+import { bakeClose, CLOSE_GLSL } from './leafclose.js';
+import { packGLB } from './packglb.js';
 import { makeZip } from '../core/zip.js';
 import { WIND_ENCODING } from '../core/tree.js';
 import { collisionFor, pivotData, unityWindColors } from './collision.js';
 import { png16rgba, png8rgba } from '../core/png.js';
 
-export const opt = { exportName: '', colorData: 'ao', splitLods: false, bakePatch: true, collision: 'capsules', colLevel: 1, colMinR: 0.04, colMax: 24, foliageCol: 'none', shadowProxy: true, pivotPainter: false };
+export const opt = { limbPivots: true, closeUp: false, packed: false, texSize: 0, jpeg: false, windLoop: false, loopSeconds: 4, exportName: '', colorData: 'ao', splitLods: false, bakePatch: true, collision: 'capsules', colLevel: 1, colMinR: 0.04, colMax: 24, foliageCol: 'none', shadowProxy: true, pivotPainter: false };
 let downloads = null;
 try { window.claude?.use?.('downloads').then((d) => { downloads = d; }).catch(() => {}); } catch { /* not in Claude */ }
 // plain copy for GLTFExporter: no shader patches, no preview-only userData (it would land in glTF extras).
@@ -21,12 +23,13 @@ try { window.claude?.use?.('downloads').then((d) => { downloads = d; }).catch(()
 // once per object): smaller files and fewer materials for the engine to set up.
 let matCache = new Map();
 function exportMaterial(m) {
-  const list = [].concat(m).map((x) => { if (x.userData?.exportAs) x = x.userData.exportAs; if (matCache.has(x)) return matCache.get(x); const ud = x.userData; x.userData = {}; const c = x.clone(); x.userData = ud; c.wireframe = false; c.onBeforeCompile = () => {}; matCache.set(x, c); return c; });
+  const list = [].concat(m).map((x) => { if (x.userData?.exportAs) x = x.userData.exportAs; if (matCache.has(x)) return matCache.get(x); const ud = x.userData; x.userData = {}; const c = x.clone(); x.userData = ud; c.wireframe = false; c.onBeforeCompile = () => {}; if (opt.jpeg && !x.alphaTest && !x.transparent) for (const k of ['map', 'normalMap', 'roughnessMap', 'aoMap']) if (c[k]) { c[k] = c[k].clone(); c[k].userData = { mimeType: 'image/jpeg' }; } matCache.set(x, c); return c; });
   return Array.isArray(m) ? list : list[0];
 }
 // v19: COLOR_0 = baked AO (default) | our _WIND | Unity-style wind colours; TEXCOORD_1 = Pivot Painter element texel
 function geomFor(a, p) {
-  const geo = toGeometry(p.geom, { windAsColor: opt.colorData === 'wind' && !!p.geom.wind });
+  const drop = (k) => (k.startsWith('piv') && !opt.limbPivots) || (k === 'leafc' && !opt.closeUp), src = !Object.keys(p.geom.extra || {}).some(drop) ? p.geom : { ...p.geom, extra: Object.fromEntries(Object.entries(p.geom.extra).filter(([k]) => !drop(k))) };
+  const geo = toGeometry(src, { full: true, windAsColor: opt.colorData === 'wind' && !!p.geom.wind });
   if (opt.colorData === 'unity' && a.pivots && p.geom.wind) geo.setAttribute('color', new THREE.BufferAttribute(unityWindColors(p.geom, a.pivots, p.role === 'cards'), 4));
   if (opt.pivotPainter && a.pp) { const n = p.geom.position.length / 3, uv = new Float32Array(n * 2), E = p.geom.elem; for (let v = 0; v < n; v++) { const [u, w] = a.pp.uvOf(E ? E[v] | 0 : 0); uv[v * 2] = u; uv[v * 2 + 1] = w; } geo.setAttribute('uv1', new THREE.BufferAttribute(uv, 2)); }
   return geo;
@@ -38,9 +41,12 @@ function sceneFor(a, lodIdx) {
     for (const p of a.lods[i]) {
       const mesh = new THREE.Mesh(geomFor(a, p), exportMaterial(p.materials));
       mesh.name = `${a.name}_${p.name}_LOD${i}`; g.add(mesh);
+      if (opt.windLoop && i === 0) bakeWindLoop(mesh, p);
     }
     root.add(g);
   }
+  const looped = root.children.flatMap((g) => g.children).filter((m) => m.morphTargetInfluences?.length);
+  if (looped.length) root.animations = [loopClip(looped)];
   if (a.ground) { // one ground plane shared by every LOD
     const mesh = new THREE.Mesh(toGeometry(a.ground.geom), exportMaterial(a.ground.materials)); mesh.name = `${a.name}_ground`; root.add(mesh);
   }
@@ -53,7 +59,30 @@ function parallaxMaterials(a) {
   for (const p of [...a.lods.flat(), ...(a.ground ? [a.ground] : [])]) for (const m of [].concat(p.materials)) if (m?.userData?.pom) mats.add(m);
   return [...mats];
 }
-const toGLB = (obj) => new Promise((res, rej) => new GLTFExporter().parse(obj, (r) => res(new Uint8Array(r)), rej, { binary: true }));
+const toGLB = (obj) => new Promise((res, rej) => new GLTFExporter().parse(obj, (r) => { const d = new Uint8Array(r); res(opt.packed ? packGLB(d) : d); }, rej, { binary: true, animations: obj.animations || [], maxTextureSize: +opt.texSize || Infinity }));
+// v20 baked wind loop (after AstrobotanyJS's exporter): our wind replayed on the CPU (windPoseCPU) and stored as one
+// blend shape per frame, played by a looping "WindLoop" clip — so an engine shows the motion with no shader of ours.
+// The last 30% of the loop blends into its start, so it repeats without a jump. LOD0 only; frames drop for big meshes.
+const LOOP_FADE = 0.3;
+function loopFrames(n) { return Math.max(12, Math.min(24, Math.floor(30e6 / Math.max(1, n * 12)))); }
+function bakeWindLoop(mesh, p) {
+  const g = p.geom, mat = [].concat(p.materials)[0], amp = mat?.userData?.windH ?? mat?.userData?.windAmp?.value, body = mat?.userData?.windBody?.value || 0; // windH: the height when the preview has our wind off (alien 'Alive')
+  if (!g.wind || !amp) return;
+  const piv = mat.userData.windPivot?.value && g.extra?.pivA ? { a: g.extra.pivA[0], b: g.extra.pivB[0] } : null;
+  const L = opt.loopSeconds, F = loopFrames(g.position.length / 3), W = L * LOOP_FADE, rest = g.position;
+  const at = (t) => { const P = windPoseCPU(rest, g.wind, amp, t, null, 0, body, piv), s = Math.min(1, Math.max(0, (t - L + W) / W)); if (s > 0) { const Q = windPoseCPU(rest, g.wind, amp, t - L, null, 0, body, piv), k = s * s * (3 - 2 * s); for (let j = 0; j < P.length; j++) P[j] += (Q[j] - P[j]) * k; } return P; };
+  mesh.geometry.morphAttributes.position = Array.from({ length: F }, (_, k) => { const P = at((k * L) / F); for (let j = 0; j < P.length; j++) P[j] -= rest[j]; const b = new THREE.BufferAttribute(P, 3); b.name = `wind ${k}`; return b; });
+  mesh.geometry.morphTargetsRelative = true; mesh.updateMorphTargets(); loopBaked = true;
+}
+let loopBaked = false;
+function loopClip(meshes) {
+  const tracks = meshes.map((m) => {
+    const F = m.morphTargetInfluences.length, times = [], values = [];
+    for (let k = 0; k <= F; k++) { times.push((k * opt.loopSeconds) / F); for (let j = 0; j < F; j++) values.push(j === k % F ? 1 : 0); }
+    return new THREE.NumberKeyframeTrack(`${m.name}.morphTargetInfluences`, times, values);
+  });
+  return new THREE.AnimationClip('WindLoop', opt.loopSeconds, tracks);
+}
 const glbOf = async (scene) => { try { return await toGLB(scene); } finally { matCache = new Map(); } };
 export async function exportAsset() {
   const a = state.asset; if (!a) return toast('Nothing to export', true);
@@ -63,7 +92,9 @@ export async function exportAsset() {
     const name = slug(opt.exportName || a.name) || 'asset';
     const lodIdx = a.lods.map((_, i) => i);
     a.pp = opt.pivotPainter && a.pivots ? pivotData(a.pivots) : null;
+    loopBaked = false;
     const files = [{ name: `${name}.glb`, data: await glbOf(sceneFor({ ...a, name }, lodIdx)) }];
+    if (a.extraFiles) try { files.push(...await a.extraFiles(name)); } catch (e) { toast(`Extra export files skipped: ${e.message}`, true); } // v20: e.g. the alien tab's _alive.glb
     if (opt.splitLods && lodIdx.length > 1) for (const i of lodIdx) files.push({ name: `${name}_LOD${i}.glb`, data: await glbOf(sceneFor({ ...a, name }, [i])) });
     if (spriteOpt.view) {
       if (!a.sprite || a.sprite.key !== spriteKey(a)) a.sprite = bakeSprite(a);
@@ -76,6 +107,8 @@ export async function exportAsset() {
     const manifest = {
       generator: 'DynamicPlants', asset: name, kind: a.kind, units: 'metres', up: '+Y', created: new Date().toISOString(),
       lods: lodIdx.map((i) => ({ node: `${name}_LOD${i}`, tris: trisOf(a.lods[i]), verts: a.lods[i].reduce((s, p) => s + vertCount(p.geom), 0), parts: a.lods[i].map((p) => p.name) })),
+      packing: opt.packed ? 'KHR_mesh_quantization: NORMAL int8, COLOR_0 uint8, _WIND uint16, TEXCOORD_0 uint16 where it stays in 0..1 — all normalized; POSITION float' : null,
+      windLoop: loopBaked ? { clip: 'WindLoop', seconds: opt.loopSeconds, lod: 0, blendShapes: 'one per frame, relative', seamless: `last ${LOOP_FADE * 100}% blends into the start` } : null,
       vertexData: hasWind ? { attribute: '_WIND (vec4 float)', mirroredTo: opt.colorData === 'wind' ? 'COLOR_0' : null, encoding: WIND_ENCODING, COLOR_0: { ao: 'baked AO + per-card tint (multiply into albedo)', wind: 'wind data = _WIND (do not multiply into albedo)', unity: 'Unity-style wind (Modular Tree convention): R = hierarchy depth (0 trunk … 1 leaves), G = position along its branch (0 pivot → 1 tip; bend weight), B = per-branch random phase, A = 1. Do not multiply into albedo.' }[opt.colorData] } : null,
       optimization: { lod0: a.optLog || null, lods: a.lodLog || null },
       info: a.info,
@@ -100,10 +133,16 @@ export async function exportAsset() {
         manifest.parallax.push(entry);
       }
       manifest.parallaxNote = 'Texture sets in the Parallax Texture Generator layout: albedo (sRGB, AO lightly baked in), normal (OpenGL, Y+; flip green for DirectX/Unreal), height16 (16-bit, white = high), ao, roughness. depth = relief as a fraction of the tile width: Unity HDRP / Unreal POM height ratio ≈ depth; Godot heightmap_scale ≈ depth × 16. Albedo and normal are also embedded in the GLB.';
-      files.push({ name: 'parallax_fragment.glsl', data: `// DynamicPlants parallax occlusion mapping (three.js MeshStandardMaterial, GLSL ES 3.0 fragment).\n// Call pomApply(vMapUv, -vViewPosition, normalize(vNormal), dFdx(vMapUv), dFdy(vMapUv), uv, shade) before the map is sampled,\n// then sample map + normalMap at uv with textureGrad(..., dFdx(vMapUv), dFdy(vMapUv)) and multiply diffuse by shade.\n// uPomHeight = height16 packed into R (high byte) + G (low byte), uPomScale = depth (manifest.json), uPomShadow = 0..1, uPomTexSize = height map width, uPomFade = mip where parallax fades out (4.5), uPomSun = view-space sun direction.\n${PARALLAX_GLSL}` });
+      files.push({ name: 'parallax_fragment.glsl', data: `// DynamicPlants parallax occlusion mapping (three.js MeshStandardMaterial, GLSL ES 3.0 fragment).\n// uPomEdge (0.7): parallax hands over to the plain normal map where dot(normal, view) falls below it, so outlines stay clean.\n// Call pomApply(vMapUv, -vViewPosition, normalize(vNormal), dFdx(vMapUv), dFdy(vMapUv), uv, shade) before the map is sampled,\n// then sample map + normalMap at uv with textureGrad(..., dFdx(vMapUv), dFdy(vMapUv)) and multiply diffuse by shade.\n// uPomHeight = height16 packed into R (high byte) + G (low byte), uPomScale = depth (manifest.json), uPomShadow = 0..1, uPomTexSize = height map width, uPomFade = mip where parallax fades out (4.5), uPomSun = view-space sun direction.\n${PARALLAX_GLSL}` });
     }
     // v17 leaf maps: translucency PNG per leaf material (normal maps travel inside the GLB)
     const leafMats = new Set(); for (const p of a.lods.flat()) for (const m of [].concat(p.materials)) if (m?.userData?.leafMaps) leafMats.add(m);
+    if (opt.closeUp) for (const m of leafMats) if (m.userData.closeUp) { // v27 close-up leaves: the sharp atlas, the leaf coordinates and one leaf's surface
+      const q = bakeClose(m.userData.closeUp), f = (k) => `textures/${name}_${m.name}_${k}.png`; m.userData.closeUp.canvases = null;
+      files.push({ name: f('closeup'), data: await pngOf(q.atlas) }, { name: f('leafcoords'), data: await pngOf(q.coords) }, { name: f('leafdetail'), data: await pngOf(q.detail) });
+      (manifest.closeUpLeaves ??= []).push({ material: m.name, closeup: f('closeup'), leafcoords: f('leafcoords'), leafdetail: f('leafdetail'), depth: m.userData.closeUp.depth, shader: 'leaf_closeup.glsl', note: 'closeup: the leaf atlas at higher resolution, same UVs (swap it in when near, or use it as the leaf texture)' });
+      if (!files.some((x) => x.name === 'leaf_closeup.glsl')) files.push({ name: 'leaf_closeup.glsl', data: CLOSE_GLSL });
+    }
     if (leafMats.size) {
       manifest.leafMaps = [];
       for (const m of leafMats) { const f = `textures/${name}_${m.name}_translucency.png`; files.push({ name: f, data: await pngOf(m.userData.leafMaps.translucency) }); manifest.leafMaps.push({ material: m.name, translucency: f, normal: 'embedded in the GLB (normalTexture, OpenGL Y+)', note: 'translucency: white = thin blade lets light through (use as SSS / transmission / thickness-inverse mask); same UV layout as the leaf atlas' }); }
@@ -137,7 +176,7 @@ export async function exportAsset() {
     }
     files.push({ name: 'manifest.json', data: JSON.stringify(manifest, null, 2) });
     if (a.lods.flat().some((p) => p.materials?.userData?.foliage || [].concat(p.materials).some((m) => m?.userData?.foliage))) files.push({ name: 'foliage_fragment.glsl', data: `// DynamicPlants foliage shading for MeshStandardMaterial (three.js). Needs from the vertex stage:\n//   varying float vFolH = sqrt(_WIND.a)  (0 root → 1 tip)   varying vec3 vFolW = world position\n// uniforms: uTrans (translucency, ${windU.uTrans.value.toFixed(2)} here), uDew (${windU.uDew.value.toFixed(2)}), uSheen (${windU.uSheen.value.toFixed(2)}), uSunV (view-space dir to sun), uSunC (sun colour × intensity / π)\nvarying float vFolH;\nvarying vec3 vFolW;\nuniform float uTrans;\nuniform float uDew;\nuniform float uSheen;\nuniform vec3 uSunV;\nuniform vec3 uSunC;\n${FOL_FRAG}\n` });
-    if (hasWind) files.push({ name: 'wind_vertex.glsl', data: `// DynamicPlants wind v2 — three.js / GLSL ES 3.0 vertex snippet.\n// 1) declare: attribute vec4 wind (the _WIND attribute) + the uniforms below; uAmp = plant height in metres.\n// 2) add the functions before main(); 3) insert the block after #include <begin_vertex>.\n// Defaults: uWind 1, uDir (1,0,0.35), uGust 0.7, uGustScale 1/6, uGustSpeed 2.2, uFlutter 1, uFlutterSpeed 1, uBend 1.\n// Interaction: uTouch = world point to push away from (player / cursor), uTouchStr 0..1 (ease it for spring-back), uTouchR radius (m).\nattribute vec4 wind;\n${WIND_UNIFORMS}${WIND_FUNCS}\n// --- after <begin_vertex> ---${WIND_GLSL(false)}\n` });
+    if (hasWind) files.push({ name: 'wind_vertex.glsl', data: `// DynamicPlants wind v2 — three.js / GLSL ES 3.0 vertex snippet.\n// uBody: 0 grass and flowers, 2 tree wood, 3 tree leaf cards, 4 hanging strands (willow; there _WIND.r runs 0 at the twig to 0.86 at the tip).\n// 1) declare: attribute vec4 wind (the _WIND attribute), pivA and pivB (_PIVA / _PIVB, trees: xyz = a limb's joint, w = 1 - how far out on it; uPivot 1 when present, else 0) + the uniforms below; uAmp = plant height in metres.\n// 2) add the functions before main(); 3) insert the block after #include <begin_vertex>.\n// Defaults: uWind 1, uDir (1,0,0.35), uGust 0.7, uGustScale 1/6, uGustSpeed 2.2, uFlutter 1, uFlutterSpeed 1, uBend 1.\n// uBody: ${a.lods[0].map((p) => [].concat(p.materials)[0]?.userData?.windBody?.value || 0).reduce((x, y) => Math.max(x, y), 0)} for this asset (0 = grass, flowers, underwater; 1 = the plant bends as one body and only branch sway / leaf flutter use the per-vertex phase; 2 = trees: as 1, and _WIND.g alone is the branch-sway weight — it already holds each limb's share, so a limb moves with its parent where they join).\n// Interaction: uTouch = world point to push away from (player / cursor), uTouchStr 0..1 (ease it for spring-back), uTouchR radius (m).\nattribute vec4 wind;\n${WIND_UNIFORMS}${WIND_FUNCS}\n// --- after <begin_vertex> ---${WIND_GLSL(false)}\n` });
     const zip = makeZip(files);
     const blob = new Blob([zip], { type: 'application/zip' });
     if (!downloads && window.claude?.use) { try { downloads = await window.claude.use('downloads'); } catch { /* ignore */ } }
@@ -161,6 +200,11 @@ export function openExport() {
   box.append(el('h3', {}, 'Export'));
   B.text('File name', opt, 'exportName');
   B.check('Also write one .glb per LOD', opt, 'splitLods');
+  if (a.lods[0].some((p) => p.geom.extra?.pivA)) B.check('Limb pivots for our wind shader (_PIVA / _PIVB)', opt, 'limbPivots');
+  B.check('Close-up leaf textures (sharp atlas, leaf depth, veins + shader)', opt, 'closeUp');
+  B.check('Packed vertex data (30–45% smaller meshes)', opt, 'packed');
+  B.check('Bark as JPEG (smaller file)', opt, 'jpeg');
+  B.select('Largest texture in the GLB', opt, 'texSize', [[0, 'As made'], [1024, '1024 px'], [512, '512 px'], [256, '256 px']]);
   if (a.lods[0].some((p) => p.geom.wind) && !a.flowers) B.select('COLOR_0 holds', opt, 'colorData', [['ao', 'Baked AO + tint (default)'], ['wind', 'Our wind data (_WIND)'], ...(a.pivots ? [['unity', 'Unity wind colours (depth, bend, phase)']] : [])]);
   if (a.skeleton) {
     B.select('Collision (trunk + limbs)', opt, 'collision', [['capsules', 'Capsules (convex, UCX_)'], ['none', 'None']]);
@@ -171,6 +215,7 @@ export function openExport() {
     B.check('Shadow proxy (_shadow.glb)', opt, 'shadowProxy');
     B.check('Pivot Painter wind data (TEXCOORD_1 + textures)', opt, 'pivotPainter');
   }
+  if (a.lods[0].some((p) => p.geom.wind)) { B.check('Baked wind loop (blend shapes + "WindLoop" clip, LOD0)', opt, 'windLoop'); B.note('Plays our wind in any engine with no custom shader: one blend shape per frame, looping seamlessly. Uses the Wind panel as it is now. Adds roughly frames × vertices × 12 bytes.'); }
   if (a.flowers) { B.check('Also bake the whole patch into one mesh (_patch.glb)', opt, 'bakePatch'); B.note('Flowers export as variant meshes + <code>instances.json</code> (position, yaw, scale, tint per instance) for instanced rendering.'); }
   B.note(`${a.optLog || ''}<br>LODs are generated now; any level that saves less than 20% over the previous one is dropped.`);
   B.buttons(['Cancel', closeExport], ['Download .zip', exportAsset, 'primary']);

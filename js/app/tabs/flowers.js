@@ -1,7 +1,7 @@
 // Flowers tab: fractal stems + procedural heads, K variant meshes scattered as instances.
 import * as THREE from 'three';
 import { busy, debounce, slug } from '../dom.js';
-import { windify, setWindHeight, setLook } from '../shading.js';
+import { windify, setWindHeight, setLook, glowify, tipGlow } from '../shading.js';
 import { setAsset } from '../view.js';
 import { perVariant } from '../geometry.js';
 import { tuftCardsLod } from '../bake.js';
@@ -12,6 +12,7 @@ import { FLOWER_PRESETS, makeVariants, buildFlower, scatter } from '../../core/f
 const flowerP = { species: 'Daisy', ...structuredClone(FLOWER_PRESETS.Daisy) };
 const flowerMat = windify(new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.72 }), 0.4, false, true);
 flowerMat.name = 'flower';
+glowify(flowerMat, { value: 1 }); // v20 glowing blooms (geom.extra.glow, exported as _GLOW)
 // panel params -> asset (sets the global look)
 function buildFlowers(src) {
   setLook();
@@ -19,7 +20,7 @@ function buildFlowers(src) {
   const V = makeVariants(P, K), inst = scatter(P, K);
   const per = perVariant(inst, V.length);
   const paint = (g) => (P.anime ? paintAnime(g, animeOpts(P)) : g);
-  const parts = (lod) => V.map((v, k) => ({ name: `v${k}`, geom: paint(buildFlower(P, v, lod)), materials: flowerMat, role: 'flower', uvMode: 'none', instances: per[k], variant: { ...v, height: +v.height.toFixed(3), openness: +v.openness.toFixed(3), bulb: +v.bulb.toFixed(4) } }));
+  const parts = (lod) => V.map((v, k) => ({ name: `v${k}`, geom: tipGlow(paint(buildFlower(P, v, lod)), P.glow ?? 0, P.glowFrom ?? 0.6), materials: flowerMat, role: 'flower', uvMode: 'none', instances: per[k], variant: { ...v, height: +v.height.toFixed(3), openness: +v.openness.toFixed(3), bulb: +v.bulb.toFixed(4) } }));
   const lod0 = parts(0);
   const maxH = Math.max(...lod0.map((p) => p.geom.height)) * (P.scaleMax ?? 1.15);
   setWindHeight(flowerMat, maxH / (P.scaleMax ?? 1.15));
@@ -88,6 +89,8 @@ function panelFlowers(B) {
   H.select('Bulb shape', flowerP, 'bulbShape', ['disc', 'dome', 'sphere', 'cone', 'ovoid'], re);
   H.slider('Sepals', flowerP, 'sepals', 0, 16, 1, re);
   H.slider('Petal hue', flowerP.petalColor, 'h', 0, 360, 1, re);
+  flowerP.glow ??= 0; flowerP.glowFrom ??= 0.6;
+  H.slider('Glow (bioluminescent blooms)', flowerP, 'glow', 0, 3, 0.05, re); if (flowerP.glow > 0) H.slider('Glow starts at (height share)', flowerP, 'glowFrom', 0, 0.95, 0.01, re);
   H.slider('Petal saturation', flowerP.petalColor, 's', 0, 1, 0.01, re);
   H.slider('Petal lightness', flowerP.petalColor, 'l', 0.05, 0.98, 0.01, re);
   H.slider('Petal base hue', flowerP.petalBase, 'h', 0, 360, 1, re);

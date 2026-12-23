@@ -1,13 +1,16 @@
 // Plain-array geometry <-> three.js, triangle counts, instancing helpers.
 import * as THREE from 'three';
 
-export function toGeometry(g, { windAsColor = false } = {}) {
+// limb pivots only steer the sway: half floats are plenty and halve what the graphics card has to read
+function halfAttr(a, size) { const o = new Uint16Array(a.length); for (let i = 0; i < a.length; i++) o[i] = THREE.DataUtils.toHalfFloat(a[i]); return new THREE.Float16BufferAttribute(o, size); }
+export function toGeometry(g, { windAsColor = false, full = false } = {}) {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(g.position, 3));
   if (g.normal) geo.setAttribute('normal', new THREE.BufferAttribute(g.normal, 3));
   if (g.uv) geo.setAttribute('uv', new THREE.BufferAttribute(g.uv, 2));
   if (g.wind) { geo.setAttribute('wind', new THREE.BufferAttribute(g.wind, 4)); if (windAsColor) geo.setAttribute('color', new THREE.BufferAttribute(g.wind.slice(), 4)); }
   if (g.color && !(windAsColor && g.wind)) geo.setAttribute('color', new THREE.BufferAttribute(g.color, g.colorSize || 3));
+  if (g.extra) for (const [k, [arr, size]] of Object.entries(g.extra)) geo.setAttribute(k, (k.startsWith('piv') || k === 'leafc') && !full ? halfAttr(arr, size) : new THREE.BufferAttribute(arr, size)); // v20: e.g. the alien tab's glow
   if (g.index) geo.setIndex(new THREE.BufferAttribute(g.index, 1));
   if (!g.normal) geo.computeVertexNormals();
   if (g.groups) for (const gr of g.groups) geo.addGroup(gr.start, gr.count, gr.materialIndex);

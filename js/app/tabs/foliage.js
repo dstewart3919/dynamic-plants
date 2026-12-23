@@ -2,13 +2,18 @@
 import * as THREE from 'three';
 import { $, el, busy, debounce, slug } from '../dom.js';
 import { state } from '../state.js';
-import { windU, windify, setWindHeight, texFrom, setLook, setCrown, parallaxify } from '../shading.js';
-import { setAsset, frameAsset } from '../view.js';
+import { windU, windify as windifyAny, setWindHeight, texFrom, setLook, setCrown, parallaxify, setWindBody, setWindPivot, ageBark } from '../shading.js';
+// every tree / bush material sways as one body (uBody = 1): see the wind block in shading.js
+const windify = (...a) => setWindBody(windifyAny(...a), 1);
+import { setAsset, frameAsset, showAsset, lightShadows } from '../view.js';
+import { camera, controls } from '../viewport.js';
 import { bakeImpostor, bakeOctaImpostor } from '../bake.js';
 const impostorOf = (p, parts) => (p.impostorType === 'octa' ? bakeOctaImpostor(parts) : bakeImpostor(parts));
 import { renderPanel, windSection, regenIfStale, refill } from '../panels.js';
 import { WP_SHAPES } from '../../core/weberpenn.js';
 import { LEAF_SHAPES } from '../../core/procleaf.js';
+import { trimCards } from '../cardtrim.js';
+import { closeLeaf, closeBark, closeOpt } from '../leafclose.js';
 import { genomeToParams, randomGenome, GENES } from '../../core/genome.js';
 import { WP_PRESET_NAMES, ageParams, propNodes, layDown, flatShade, growTree, trellisMesh, meshTree, generateWallIvy, wallMesh, TREE_PRESETS as CORE_TREES, BUSH_PRESETS as CORE_BUSHES } from '../../core/tree.js';
 import { puffFromPoints, cardCenters } from '../../core/puff.js';
@@ -16,7 +21,7 @@ import { clusterCards, buildClumps } from '../../core/clumps.js';
 import { paintAnime } from '../../core/anime.js';
 import { generatePalm, PALM_PRESETS } from '../../core/palm.js';
 import { buildSucculent, SUCCULENT_PRESETS } from '../../core/succulent.js';
-import { leafAtlasCanvas, leafMapsFrom, barkMaps, barkMapsFull, BARK_STYLES, BARK_LABELS, BARK_DEPTH } from '../../textures.js';
+import { MAPLE_LEAF, leafAtlasCanvas, leafMapsFrom, barkMaps, barkMapsFull, BARK_STYLES, BARK_LABELS, BARK_DEPTH } from '../../textures.js';
 
 // palms + saguaro join the Trees list; the other succulents join Bushes
 const DESERT_BUSHES = ['Barrel cactus', 'Agave', 'Prickly pear'];
@@ -25,8 +30,8 @@ const BUSH_PRESETS = [...CORE_BUSHES, ...DESERT_BUSHES.filter((k) => !CORE_BUSHE
 
 // panel-only settings (not part of a preset) per tab; a preset's own values win where it sets them
 const FOL_UI = {
-  trees: { seasonT: 2, age: 1, flatShade: false, prop: 'tree', cutHeight: 0.6, logLength: 4, leafTrans: 0.5, barkHue: 28, flowerHue: 330, impostor: true, canopy: 'cards', puffLod: true, puffTris: 600, puffSize: 1, puffLump: 0.18, fillerShrink: 0.8, barkRelief: 1, crownShade: 1, impostorType: 'cards', clumpSize: 0, clumpFringe: 1, clumpSquash: 1, clumpLump: 0.22, animeShadow: 38, animeLight: 16, animeSat: 0.55, animeLift: 1, grove: { on: false, count: 9, variants: 4, spacing: 0.9, sizeVar: 0.2 } },
-  bushes: { seasonT: 2, age: 1, flatShade: false, prop: 'tree', cutHeight: 0.4, logLength: 1.5, leafTrans: 0.5, barkHue: 28, flowerHue: 330, impostor: true, canopy: 'cards', puffLod: true, puffTris: 400, puffSize: 1, puffLump: 0.18, fillerShrink: 0.8, barkRelief: 1, crownShade: 1, impostorType: 'cards', clumpSize: 0, clumpFringe: 1, clumpSquash: 1, clumpLump: 0.22, animeShadow: 38, animeLight: 16, animeSat: 0.55, animeLift: 1, grove: { on: false, count: 9, variants: 4, spacing: 0.9, sizeVar: 0.2 } },
+  trees: { seasonT: 2, age: 1, flatShade: false, prop: 'tree', cutHeight: 0.6, logLength: 4, leafTrans: 0.5, barkHue: 28, flowerHue: 330, impostor: true, canopy: 'cards', puffLod: false, puffTris: 600, puffSize: 1, puffLump: 0.18, fillerShrink: 0.8, barkRelief: 1, crownShade: 1, impostorType: 'cards', clumpSize: 0, clumpFringe: 1, clumpSquash: 1, clumpLump: 0.22, animeShadow: 38, animeLight: 16, animeSat: 0.55, animeLift: 1, grove: { on: false, count: 9, variants: 4, spacing: 0.9, sizeVar: 0.2 } },
+  bushes: { seasonT: 2, age: 1, flatShade: false, prop: 'tree', cutHeight: 0.4, logLength: 1.5, leafTrans: 0.5, barkHue: 28, flowerHue: 330, impostor: true, canopy: 'cards', puffLod: false, puffTris: 400, puffSize: 1, puffLump: 0.18, fillerShrink: 0.8, barkRelief: 1, crownShade: 1, impostorType: 'cards', clumpSize: 0, clumpFringe: 1, clumpSquash: 1, clumpLump: 0.22, animeShadow: 38, animeLight: 16, animeSat: 0.55, animeLift: 1, grove: { on: false, count: 9, variants: 4, spacing: 0.9, sizeVar: 0.2 } },
 };
 // ui: the user's current panel-only settings, kept across preset switches
 // collar / deadwood / roots / leafFill: the generator's own defaults, so their sliders show what is built
@@ -48,18 +53,21 @@ function treeMaterials(tp, atlas = {}) {
     const bm = barkMaps(tp.barkStyle || 'oak', tp.barkHue), rep = (t) => { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; return t; };
     const bark = windify(new THREE.MeshStandardMaterial({ map: texFrom(bm.albedo, true), normalMap: rep(new THREE.CanvasTexture(bm.normal)), normalScale: new THREE.Vector2(1, 1), vertexColors: true, roughness: 0.92 }));
     bark.name = 'bark';
-    parallaxify(bark, rep(new THREE.CanvasTexture(bm.height)), { scale: barkDepth(tp) });
+    parallaxify(bark, rep(new THREE.CanvasTexture(bm.height)), { scale: barkDepth(tp) }); ageBark(bark); closeBark(bark, { beech: 0.16, smooth: 0.16, plane: 0.22, eucalyptus: 0.22, birch: 0.3, aspen: 0.3, cherry: 0.35, palm: 0.6 }[tp.barkStyle] ?? 1); // smooth barks stay smooth
+   
     bark.userData.pom.maps = bm; // for export: AO, roughness, 16-bit height
     // v17: swap in the full 512 × 1024 set from the worker when it is ready (export waits for it)
     bark.userData.pom.ready = barkMapsFull(tp.barkStyle || 'oak', tp.barkHue).then((F) => {
       if (treeMats.bark !== bark) return;
       const old = [bark.map, bark.normalMap, bark.userData.pom.uPomHeight.value];
       bark.map = texFrom(F.albedo, true); bark.normalMap = rep(new THREE.CanvasTexture(F.normal)); bark.userData.pom.uPomHeight.value = rep(new THREE.CanvasTexture(F.height)); bark.userData.pom.uPomTexSize.value = F.W;
-      bark.userData.pom.maps = F; bark.needsUpdate = true; old.forEach((t) => t?.dispose());
+      bark.userData.pom.maps = F; bark.needsUpdate = true; if (bark.userData.far) { bark.userData.far.map = bark.map; bark.userData.far.needsUpdate = true; } old.forEach((t) => t?.dispose());
     }).catch(() => {});
     const leaf = windify(new THREE.MeshStandardMaterial({ map: texFrom(leafAtlasCanvas(tp.leafStyle || 'broadleaf', tp.leafHue, 3, tp.flowerHue, atlas)), vertexColors: true, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.78 }), 1, false, true);
     leaf.name = 'leaf';
     withLeafMaps(leaf);
+    const kind = atlas.strand || tp.leafStyle === 'willow' || tp.leafStyle === 'sage' ? 'lance' : atlas.leafShape ? 'proc' : tp.leafStyle === 'maple' ? 'proc' : 'pinnate', st0 = { style: tp.leafStyle || 'broadleaf', hue: tp.leafHue, fh: tp.flowerHue };
+    if (!['needle', 'palm'].includes(tp.leafStyle)) closeLeaf(leaf, { paint: (res) => leafAtlasCanvas(st0.style, st0.hue, 3, st0.fh, { ...atlas, res, near: true }), kind, leafShape: atlas.leafShape || (kind === 'proc' ? MAPLE_LEAF : undefined), far: leaf.map.image.width, card: atlas.strand ? atlas.strand.l : (tp.leafSize || 0.4) * 1.25, depth: atlas.branch || atlas.strand ? 0.03 : 0.012 }); // v27 close-up detail
     // average opaque colour of the leaf atlas (linear) -> colour of the puffed canopy
     const ac = leaf.map.image, ad = ac.getContext('2d').getImageData(0, 0, ac.width, ac.height).data, lin = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
     let r = 0, g = 0, b = 0, n = 0; for (let i = 0; i < ad.length; i += 16) if (ad[i + 3] > 128) { r += ad[i]; g += ad[i + 1]; b += ad[i + 2]; n++; }
@@ -127,15 +135,16 @@ function flipWinding(g) {
   return { ...g, index: I };
 }
 function treeParts(m, mats, canopy = 'cards', puffGeom = null, inside = false, clumps = null) {
+  const trim = (g) => (mats.trim === false || g.strandOf ? g : trimCards(g, mats.leaf.map.image)); // v24: cards cut to the painted leaf
   const parts = [{ name: 'bark', geom: inside ? flipWinding(m.bark) : m.bark, materials: m.animeBark ? barkAnime() : mats.bark, role: 'bark', uvMode: 'none' }];
   if (m.ivy) parts.push({ name: 'ivy', geom: m.ivy, materials: ivyMaterial(m.ivyHue).mat, role: 'cards', uvMode: 'none' });
   if (clumps) { // clumped / anime canopy: shell + fringe cards
     const cm = clumpMaterials(clumps.p), anime = canopy === 'anime';
     if (clumps.g.shell) parts.push({ name: 'canopy_shell', geom: clumps.g.shell, materials: anime ? cm.anime : cm.shell, role: 'puff', uvMode: 'none' });
-    if (clumps.g.fringe) parts.push({ name: 'canopy_fringe', geom: clumps.g.fringe, materials: anime ? cm.anime : mats.leaf, role: 'cards', uvMode: 'none' });
+    if (clumps.g.fringe) parts.push({ name: 'canopy_fringe', geom: anime ? clumps.g.fringe : trim(clumps.g.fringe), materials: anime ? cm.anime : mats.leaf, role: 'cards', uvMode: 'none' });
     return parts;
   }
-  if (canopy !== 'puff' && m.leaves.index.length) parts.push({ name: 'leaves', geom: m.leaves, materials: mats.leaf, role: 'cards', uvMode: 'none' });
+  if (canopy !== 'puff' && m.leaves.index.length) parts.push({ name: 'leaves', geom: trim(m.leaves), materials: mats.leaf, role: 'cards', uvMode: 'none' });
   if (canopy === 'puff' && puffGeom) parts.push({ name: 'canopy_puff', geom: puffGeom, materials: mats.puff, role: 'puff', uvMode: 'none' });
   return parts;
 }
@@ -194,7 +203,9 @@ function buildFoliage(raw, kind) {
     const R = Math.max(...vars.map((v) => box(v.lods[0]))), sp = R * 2 * (g.spacing ?? 0.9), n = g.count ?? 9, cols = Math.ceil(Math.sqrt(n)), rng = mulberry(raw.seed ?? 1);
     const items = [];
     for (let i = 0; i < n; i++) { const cx = (i % cols) - (cols - 1) / 2, cz = Math.floor(i / cols) - (Math.ceil(n / cols) - 1) / 2; if (cx === 0 && cz === 0 && n > 1 && cols % 2) continue; items.push({ v: i % K, x: (cx + (rng() - 0.5) * 0.6) * sp, z: (cz + (rng() - 0.5) * 0.6) * sp, yaw: rng() * Math.PI * 2, s: 1 + (rng() - 0.5) * 2 * (g.sizeVar ?? 0.2) }); }
-    a.grove = { variants: vars.map((v) => v.lods[0]), items };
+    a.grove = { variants: vars, items };
+    if (a.crown) setCrown(a.crown.centre, a.crown.radii, a.crown.k); // the shared look follows the tree in the middle, not the last seed built
+    if (a.height) for (const k of ['bark', 'leaf', 'puff']) if (treeMats[k]) setWindHeight(treeMats[k], a.height);
     a.statsLine = (a.statsLine || '') + ` · grove: ${items.length + 1} trees, ${K} seeds (preview only)`;
   }
   return a;
@@ -216,12 +227,20 @@ function buildOne(raw, kind) {
     if (L.sprig && p.sprigShape && !p.branch?.on) p.sprig = { n: L.sprig, shape: p.sprigShape, len: p.sprigShape === 'needle' ? 0.2 : 0.3, spread: 50 };
   }
   if (p.leafStyle === 'proc' || p.sprigShape === 'proc' || p.sprig?.shape === 'proc') atlas.leafShape = p.leafShape || LEAF_SHAPES[p.leafShapeName] || LEAF_SHAPES.ovate; // v19 procedural leaf
-  if (p.branch?.on) { atlas.branch = { leaves: p.branch.leaves, twigs: p.branch.twigs }; atlas.res = 2; } // leafy branch cards (1024² atlas)
+  if (p.leafHang && !palm) { atlas.strand = { w: p.strandWidth ?? 0.36, l: p.strandCell ?? 0.8, shoots: p.strandShoots ?? 3 }; atlas.res = 2; } // v26 hanging shoots
+  else if (p.branch?.on) { atlas.branch = { leaves: p.branch.leaves, twigs: p.branch.twigs }; atlas.res = 2; if (p.leafHues) atlas.hueOffsets ??= p.leafHues; } // leafy branch cards (1024² atlas); leafHues: a mix of leaf colours
   else if (p.sprig?.n > 0) atlas.sprig = p.sprig; // Arbor-style sprig cards
-  const mats = treeMaterials(p, atlas);
+  const mats = treeMaterials(p, atlas); mats.trim = p.trimCards !== false;
   const grow = (lod) => { const m = palm ? generatePalm(p, lod) : meshTree(nodes, p, lod); if (m.ivy) m.ivyHue = p.ivy?.hue ?? 118; if (p.canopy === 'anime') { m.bark = paintAnime(m.bark, { base: ANIME_BARK(p), shadowShift: 20, lightShift: 6, sat: 1, shadow: 0.5, bright: 1.05, heightK: 0.15 }); m.animeBark = true; } return m; };
+  if (!palm && p.triBudget > 0) { // fit `detail` to the triangle budget (bark + leaf cards at full detail)
+    p.detail = 1;
+    for (let it = 0; it < 4; it++) { const m = meshTree(nodes, p, 0), t = (m.bark?.index.length || 0) / 3 + (m.leaves?.index.length || 0) / 3; if (Math.abs(t / p.triBudget - 1) < 0.06) break; const d = Math.max(0.25, Math.min(2, p.detail * Math.pow(p.triBudget / Math.max(1, t), 0.9))); if (d === p.detail) break; p.detail = d; }
+  }
   const m0 = grow(0);
   for (const k of ['bark', 'leaf', 'puff']) setWindHeight(mats[k], m0.height);
+  for (const m of Object.values(mats)) setWindBody(m, palm ? 1 : 2); // trees: branch motion from _WIND.g alone (see meshTree)
+  for (const m of [mats.bark, mats.leaf]) setWindPivot(m, !!m0.bark.extra?.pivA);
+  if (!palm) setWindBody(mats.leaf, p.leafHang ? 4 : 3); // 3 = as 2, and leaf cards turn downwind (they keep base-to-tip in their atlas cell's v)
   const crown = crownOf(m0.leaves, kind, p);
   const canopy = ['puff', 'clumps', 'anime'].includes(p.canopy) ? p.canopy : 'cards'; // old 'filler' saves fall back to normal leaves
   const clumpy = canopy === 'clumps' || canopy === 'anime';
@@ -256,7 +275,11 @@ function buildOne(raw, kind) {
     else if (m0.leaves.index.length) { const pg = makePuff(m0.leaves, { ...p, puffTris: 240, puffSize: 0.9 }, m0.height, mats); if (pg) parts.push({ name: 'canopy', geom: pg, materials: mats.puff }); }
     return parts;
   };
+  // v24 preview shadow: the LOD2 wood and cards, drawn into the shadow map only
+  let shadowMemo = null;
+  const shadowParts = () => (shadowMemo ??= (() => { mats.trim = p.trimCards !== false; const m = grow(2); return flat(withTr(clumpy ? treeParts(m, mats, canopy, null, p.barkInside, clumpsAt(2)) : canopy === 'puff' ? treeParts(m, mats, 'puff', puffFor(false, 0.35), p.barkInside) : treeParts(m, mats, canopy, null, p.barkInside), 2)); })());
   return {
+    height: m0.height, shadowParts: palm ? null : shadowParts,
     name: slug(p.preset), kind, lods: [lod0], crown, // crown: SmartCore self-shade ellipsoid (exported in manifest.json)
     skeleton: palm ? null : m0.skeleton, pivots: palm ? null : m0.pivots, leaves0: m0.leaves, seed: p.seed, shadowProxy: palm ? null : shadowProxy,
     info: { generator: palm ? 'palm (trunk + fronds)' : p.mode === 'ls' ? 'L-system' : p.mode === 'rec' ? `recursive branching (EZ-Tree model)${p.trunk?.form && p.trunk.form !== 'none' ? ` + ${p.trunk.form} trunk` : ''}` : p.mode === 'whorl' ? 'whorled spruce (SmartCore model)' : p.mode === 'wp' ? `Weber & Penn (1995), ${nodes.wpLeaf.cards} leaf-card budget, side-branch detail ${nodes.wpLeaf.detail}` : 'space colonization', trellis: tr || undefined, season, params: p, stats: m0.stats },
@@ -512,6 +535,16 @@ function panelFoliage(B) {
     S.slider('Seed', treeP, 'seed', 1, 999, 1, re);
   }
   if (treeP.mode !== 'succ' && treeP.mode !== 'palm' && treeP.mode !== 'wall') {
+  { // v23 performance: one detail control, or a triangle target the tool fits it to
+    const Pf = B.section('Performance', false); treeP.detail ??= 1; treeP.triBudget ??= 0;
+    Pf.slider('Detail ×', treeP, 'detail', 0.4, 1.6, 0.05, re);
+    Pf.slider('Triangle budget (0 = off)', treeP, 'triBudget', 0, 60000, 500, re);
+    Pf.check('Close-up detail (sharper leaves, veins, twigs and bark when you zoom in)', closeOpt, 'on', () => {});
+    Pf.select('Close-up leaf texture', closeOpt, 'res', [[4, '2048 (about 40 MB)'], [8, '4096 (about 150 MB)']], () => { closeOpt.res = +closeOpt.res; });
+    treeP.trimCards ??= true; Pf.check('Trim leaf cards to the leaf (fewer wasted pixels)', treeP, 'trimCards', re);
+    Pf.check('Light shadows in the preview', lightShadows, 'on', () => showAsset());
+    Pf.note('Detail scales tube sides, rings along bends, which twigs are drawn and the number of leaf cards (cards grow to keep the crown full). With a budget set, the tool picks the detail that lands full-detail triangles on it (bark + leaf cards), and the lower LODs follow.');
+  }
   const W = B.section('Wood');
   // trunk height lives with the other trunk controls (v19.5): what it sets depends on the growth model
   if (treeP.mode === 'sc') W.slider('Trunk height (m)', treeP, 'trunkHeight', 0, state.tab === 'bushes' ? 0.8 : 8, state.tab === 'bushes' ? 0.01 : 0.05, re);
@@ -558,6 +591,7 @@ function panelFoliage(B) {
   W.select('Bark', treeP, 'barkStyle', BARK_STYLES.map((k) => [k, BARK_LABELS[k] || k]), re);
   W.slider('Bark hue', treeP, 'barkHue', 0, 60, 1, re);
   W.slider('Bark relief (parallax)', treeP, 'barkRelief', 0, 2.5, 0.05, () => setBarkRelief(treeP));
+  W.slider('Parallax edge fade', windU.uPomEdge, 'value', 0.1, 1, 0.01, () => {});
   W.check('Inside-out bark (stylized)', treeP, 'barkInside', re);
   const L = B.section('Leaf cards');
   L.check('Leaves', treeP, 'leaves', re);
@@ -585,7 +619,8 @@ function panelFoliage(B) {
   L.slider('Density', treeP, 'leafDensity', 0, 1, 0.01, re);
   L.slider('Cards per twig node', treeP, 'leavesPerNode', 1, 4, 1, re);
   L.slider('Angle from twig°', treeP, 'leafAngle', 0, 90, 1, re);
-  L.check('Hanging strands (willow)', treeP, 'leafHang', re);
+  L.check('Hanging strands (willow)', treeP, 'leafHang', () => { renderPanel(); re(); });
+  if (treeP.leafHang) { treeP.strandLen ??= 2.4; treeP.strandWidth ??= 0.36; treeP.strandShoots ??= 3; treeP.strandClear ??= 0.35; L.slider('Strand length (m)', treeP, 'strandLen', 0.5, 10, 0.1, re); L.slider('Strand width (m)', treeP, 'strandWidth', 0.12, 1, 0.01, re); L.slider('Shoots per strand', treeP, 'strandShoots', 1, 6, 1, re); L.slider('Gap above ground (m)', treeP, 'strandClear', 0, 3, 0.05, re); }
   L.slider('Colour variation', treeP, 'leafTintVar', 0, 1, 0.01, re);
   if (['flowering', 'holly', 'berry', 'hydrangea'].includes(treeP.leafStyle)) { L.slider('Flower share', treeP, 'flowerRatio', 0, 0.8, 0.01, re); L.slider('Flower hue', treeP, 'flowerHue', 0, 360, 1, re); }
   L.slider('Max twig radius', treeP, 'leafMaxRadius', 0.003, 0.08, 0.001, re);
@@ -605,7 +640,7 @@ function panelFoliage(B) {
     if (treeP.canopy === 'anime') { Pf.slider('Shadow hue shift°', treeP, 'animeShadow', 0, 90, 1, re); Pf.slider('Light hue shift°', treeP, 'animeLight', -20, 60, 1, re); Pf.slider('Saturation', treeP, 'animeSat', 0.1, 1, 0.01, re); Pf.slider('Brightness', treeP, 'animeLift', 0.5, 2.6, 0.01, re); }
     Pf.note(treeP.canopy === 'anime' ? '<b>Anime</b>: the leaves are grouped into clumps; each is a soft shell fringed with leaf-cluster cards. Its colour is painted into <code>COLOR_0</code> — cool shadow, leaf mid-tone, warm light, pale rim — and the normals blend each clump with the whole crown, so it reads as a few big painted masses in any engine (lit, unlit or toon).' : '<b>Clumped</b>: leaf-textured shells fringed with the tree\'s own leaf cards. A full crown at a fraction of the cards (about 2k triangles for an oak instead of 10k); LOD1 halves the fringe, LOD2 drops it.');
   } else {
-    Pf.check('Puffed canopy for LOD2 (far)', treeP, 'puffLod', re);
+    Pf.check('Puffed canopy for LOD2 (smooth blob instead of leaves)', treeP, 'puffLod', re);
     Pf.slider('Puff triangles', treeP, 'puffTris', 80, 2000, 10, re);
     Pf.slider('Puff size', treeP, 'puffSize', 0.4, 2.5, 0.05, re);
     Pf.slider('Lumpiness', treeP, 'puffLump', 0, 0.6, 0.01, re);
@@ -623,7 +658,7 @@ function panelFoliage(B) {
   treeP.grove ??= { on: false, count: 9, variants: 4, spacing: 0.9, sizeVar: 0.2 };
   const Gv = B.section('Grove preview (many of this tree)', !!treeP.grove.on);
   Gv.check('Show a grove of this preset', treeP.grove, 'on', () => { state.autoFrameKind = null; renderPanel(); re(); });
-  if (treeP.grove.on) { Gv.slider('Trees', treeP.grove, 'count', 2, 36, 1, re); Gv.slider('Different seeds', treeP.grove, 'variants', 1, 8, 1, re); Gv.slider('Spacing (× crown width)', treeP.grove, 'spacing', 0.4, 2, 0.01, re); Gv.slider('Size variation', treeP.grove, 'sizeVar', 0, 0.5, 0.01, re); Gv.note('Grows a few seeds of this preset and plants them on a jittered grid with random turns and sizes, to judge how the species reads as a stand. Preview only: export, LODs and stats stay the single tree in the middle.'); }
+  if (treeP.grove.on) { Gv.slider('Trees', treeP.grove, 'count', 2, 500, 1, re); Gv.slider('Different seeds', treeP.grove, 'variants', 1, 8, 1, re); Gv.slider('Spacing (× crown width)', treeP.grove, 'spacing', 0.4, 2, 0.01, re); Gv.slider('Size variation', treeP.grove, 'sizeVar', 0, 0.5, 0.01, re); Gv.note('Grows a few seeds of this preset and plants them on a jittered grid with random turns and sizes, to judge how the species reads as a stand. Preview only: export, LODs and stats stay the single tree in the middle.'); }
   Sh.check('Impostor as last LOD', treeP, 'impostor', () => { renderPanel(); re(); });
   if (treeP.impostor) Sh.select('Impostor type', treeP, 'impostorType', [['cards', '4 crossed cards (any engine)'], ['octa', 'Octahedral (64 views, needs its shader)']], re);
   Sh.note('AO + per-card tint are baked into <code>COLOR_0</code>, so the tree keeps its depth in any engine or viewer. The impostor renders the full tree from 4 angles into a 2048×512 atlas — press <b>LODs</b> in the viewport to see the chain.');
@@ -632,5 +667,17 @@ function panelFoliage(B) {
 }
 
 const TREE_NAMES = Object.keys(TREE_PRESETS).filter((n) => !BUSH_PRESETS.includes(n));
+// a leaf designed on the Leaves tab becomes the procedural leaf of both tabs (and a named shape in their dropdown)
+export function adoptLeaf(spec, name = 'my leaf') { LEAF_SHAPES[name] = structuredClone(spec); for (const p of [FOL.trees, FOL.bushes]) { p.leafStyle = 'proc'; p.leafShapeName = name; p.leafShape = structuredClone(spec); } }
 export const treesTab = { panel: (B) => { treeP = FOL.trees; panelFoliage(B); }, presets: () => TREE_NAMES, build: (name) => buildFoliage(folParams('trees', name), 'tree') };
 export const bushesTab = { panel: (B) => { treeP = FOL.bushes; panelFoliage(B); }, presets: () => BUSH_PRESETS, build: (name) => buildFoliage(folParams('bushes', name), 'bush') };
+
+// v24 stress test (speed panel): a forest of the current tree, seen from its edge at eye height; 0 = back to one tree
+export function stressForest(n) {
+  treeP.grove = { ...{ variants: 4, spacing: 0.9, sizeVar: 0.2 }, ...treeP.grove, on: n > 1, count: Math.max(2, n) };
+  renderPanel();
+  return busy(n > 1 ? `Planting ${n} trees…` : 'One tree…', () => {
+    const a = buildFoliage(treeP, folKind()); setAsset(a); frameAsset();
+    if (n > 1) { const R = Math.max(...a.grove.items.map((it) => Math.hypot(it.x, it.z))), h = a.height || 5; camera.position.set(0, h * 0.35, R * 0.8); controls.target.set(0, h * 0.45, 0); controls.update(); }
+  });
+}

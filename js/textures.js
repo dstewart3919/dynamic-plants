@@ -7,6 +7,7 @@ const hsl = (h, s, l, a = 1) => `hsla(${h},${s}%,${l}%,${a})`;
 import { bake, normalsFromHeight, occlusion, hueRotate, groundTexel, barkArrays, BARK_QUICK, BARK_DEPTH, GROUND_DEPTH, GROUND_STYLES } from './core/texgen.js';
 import { png16 } from './core/png.js';
 import { procLeaf, LEAF_SHAPES } from './core/procleaf.js';
+import { leafLayout, leafShapeOf } from './core/leafmesh.js';
 export { BARK_DEPTH, GROUND_DEPTH, GROUND_STYLES };
 
 // ---------- material sets (albedo + normal + 16-bit height + AO + roughness) ----------
@@ -85,6 +86,7 @@ export function checkerCanvas() {
   return c;
 }
 
+export const MAPLE_LEAF = { ...LEAF_SHAPES.sassafras, form: 'maple', aspect: 1.15, lobeDepth: 0.75, margin: 'entire', base: 0 };
 const SHAPE_OF = (style) => ({ proc: 'proc', maple: 'maple', willow: 'lance', sage: 'lance', needle: 'needle', small: 'small', fern: 'lance', palm: 'lance' }[style] || 'ovate');
 // ======================= Foliage atlas (2x2 variants, 512px) =======================
 // UV cell v -> (v%2, floor(v/2)) * 0.5 with v=0 at the bottom of the image (CanvasTexture flipY).
@@ -93,6 +95,20 @@ export function leafAtlasCanvas(style = 'broadleaf', hue = 105, seed = 3, flower
   const baseHue = hue;
   const S0 = opts.res || 1; // 2 = 1024² atlas (branch cards carry far more detail per card)
   const c = cv(512 * S0, 512 * S0), g = c.getContext('2d'), rng = makeRng(seed);
+  // v27 close-up data (opts.near): the same leaves painted a second time as numbers — R how far along the leaf (0 base …
+  // 1 tip), G across it (0.5 = midrib), B how far forward it sits in the card (0 back … 1 front), A = a leaf is here
+  const M = opts.near ? cv(512 * S0, 512 * S0) : null, gm = M?.getContext('2d'); let Z = null, zN = 0;
+  const record = (path, len, half) => {
+    if (!gm) return; const z = Math.round(255 * (Z ?? 1 - Math.pow(0.9, ++zN))); gm.setTransform(g.getTransform());
+    const a = gm.createLinearGradient(0, 0, 0, -len), b = gm.createLinearGradient(-half, 0, half, 0); a.addColorStop(0, `rgb(0,0,${z})`); a.addColorStop(1, `rgb(255,0,${z})`); b.addColorStop(0, 'rgb(0,0,0)'); b.addColorStop(1, 'rgb(0,204,0)'); // across: 0 … 0.8 is a leaf
+    gm.beginPath(); path(gm); gm.closePath(); gm.fillStyle = a; gm.fill(); gm.globalCompositeOperation = 'lighter'; gm.fillStyle = b; gm.fill(); gm.globalCompositeOperation = 'source-over';
+  };
+  // v28 twigs: G 0.82 (edge) … 1 (middle), R along; they lie behind every leaf of the card
+  const recordTwig = (P, w) => {
+    if (!gm || P.length < 2) return; gm.setTransform(g.getTransform()); gm.lineCap = 'round'; const n = P.length - 1;
+    for (let r = 0; r < 6; r++) for (let i = 0; i < n; i++) { const a = gm.createLinearGradient(...P[i], ...P[i + 1]), G = Math.round(209 + 46 * Math.sqrt(1 - ((6 - r) / 6.2) ** 2)); a.addColorStop(0, `rgb(${Math.round(255 * i / n)},${G},5)`); a.addColorStop(1, `rgb(${Math.round(255 * (i + 1) / n)},${G},5)`); gm.strokeStyle = a; gm.lineWidth = w * (6 - r) / 6; gm.beginPath(); gm.moveTo(...P[i]); gm.lineTo(...P[i + 1]); gm.stroke(); }
+  };
+  const lensPath = (w, len) => (q) => { q.moveTo(0, 0); q.bezierCurveTo(w, -len * 0.22, w * 0.95, -len * 0.72, 0, -len); q.bezierCurveTo(-w * 0.95, -len * 0.72, -w, -len * 0.22, 0, 0); };
   const cellOrigin = (v) => [(v % 2) * 256 * S0, (1 - Math.floor(v / 2)) * 256 * S0]; // canvas y: UV row 0 is the lower half
   // v16 leaf: two halves shaded differently (the blade folds along the midrib), lighter yellow-green toward the base,
   // a darker rim, curved side veins, a soft sheen band and the odd brown blemish
@@ -104,7 +120,7 @@ export function leafAtlasCanvas(style = 'broadleaf', hue = 105, seed = 3, flower
       g.fillStyle = grd; g.beginPath(); g.moveTo(0, 0);
       g.bezierCurveTo(sd * wid, -len * 0.22, sd * wid * 0.95, -len * 0.72, 0, -len); g.lineTo(0, 0); g.fill();
     };
-    half(1, 4); half(-1, -5);
+    half(1, 4); half(-1, -5); record(lensPath(wid, len), len, wid * 0.76);
     g.strokeStyle = hsl(h + 6, s, l - 14, 0.5); g.lineWidth = Math.max(0.6, wid * 0.06); g.beginPath(); g.moveTo(0, 0);
     g.bezierCurveTo(wid, -len * 0.22, wid * 0.95, -len * 0.72, 0, -len); g.bezierCurveTo(-wid * 0.95, -len * 0.72, -wid, -len * 0.22, 0, 0); g.stroke();
     if (vein) { g.strokeStyle = hsl(h - 14, s * 0.55, l + 24, 0.6); g.lineWidth = Math.max(0.8, wid * 0.07); g.beginPath(); g.moveTo(0, 0); g.lineTo(0, -len * 0.95); g.stroke();
@@ -124,22 +140,14 @@ export function leafAtlasCanvas(style = 'broadleaf', hue = 105, seed = 3, flower
     g.fillStyle = grd; g.fillRect(-1, -1.1, 2, 1.2);
     g.fillStyle = 'rgba(0,0,0,.10)'; g.fillRect(-1, -1.1, 1, 1.2); // folded: one half a little darker
     if (P.curl) { const cg = g.createLinearGradient(0, -0.6, 0, -1); cg.addColorStop(0, 'rgba(0,0,0,0)'); cg.addColorStop(0.6, `rgba(255,255,230,${0.18 * P.curl})`); cg.addColorStop(1, `rgba(0,0,0,${0.35 * P.curl})`); g.fillStyle = cg; g.fillRect(-1, -1.1, 2, 0.6); }
-    for (const [x0, y0, x1, y1, w] of P.veins) { g.strokeStyle = hsl(h - 14, s * 0.55, l + 10 + 16 * w, 0.35 + 0.4 * w); g.lineWidth = Math.max(0.6 / Lx, 0.018 * w + 0.002); g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke(); }
+    record((q) => P.outline.forEach(([px, py], i) => (i ? q.lineTo(px, py) : q.moveTo(px, py))), 1, Math.max(0.05, spec.aspect * 0.5));
+    for (const [x0, y0, x1, y1, w] of P.veins) { if (M && w < 0.6) continue; /* close up the fine veins come from the leaf detail map */ g.strokeStyle = hsl(h - 14, s * 0.55, l + 10 + 16 * w, 0.35 + 0.4 * w); g.lineWidth = Math.max(0.6 / Lx, 0.018 * w + 0.002); g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke(); }
     g.restore();
     g.strokeStyle = hsl(h + 6, s, l - 14, 0.55); g.lineWidth = Math.max(0.5 / Lx, 0.006); g.stroke();
     g.restore();
   };
-  const twig = (x0, y0, x1, y1, w = 2.5, col = hsl(28, 30, 28)) => { g.strokeStyle = col; g.lineWidth = w; g.lineCap = 'round'; g.beginPath(); g.moveTo(x0, y0); g.quadraticCurveTo((x0 + x1) / 2 + rng.signed() * 10, (y0 + y1) / 2, x1, y1); g.stroke(); };
-  const maple = (x, y, ang, r, h, l) => {
-    g.save(); g.translate(x, y); g.rotate(ang);
-    g.fillStyle = hsl(h, 80, l); g.beginPath();
-    const lobes = [[0, 1], [0.62, 0.72], [0.95, 0.15], [0.45, -0.05], [0, -0.05]];
-    g.moveTo(0, 0);
-    for (const sgn of [1, -1]) { for (const [lx, ly] of sgn > 0 ? lobes : lobes.slice().reverse()) g.lineTo(sgn * lx * r * 0.9 + rng.signed() * 2, -ly * r * 1.6 - r * 0.25 + rng.signed() * 2); }
-    g.closePath(); g.fill();
-    g.strokeStyle = hsl(h - 10, 60, l - 18, 0.6); g.lineWidth = 1; for (const a of [-0.9, -0.45, 0, 0.45, 0.9]) { g.beginPath(); g.moveTo(0, -r * 0.25); g.lineTo(Math.sin(a) * r * 1.2, -r * 0.25 - Math.cos(a) * r * 1.3); g.stroke(); }
-    g.restore();
-  };
+  const twig = (x0, y0, x1, y1, w = 2.5, col = hsl(28, 30, 28)) => { const mx = (x0 + x1) / 2 + rng.signed() * 10, my = (y0 + y1) / 2; g.strokeStyle = col; g.lineWidth = w; g.lineCap = 'round'; g.beginPath(); g.moveTo(x0, y0); g.quadraticCurveTo(mx, my, x1, y1); g.stroke(); recordTwig([0, 1, 2, 3, 4, 5, 6].map((k) => { const t = k / 6, u = 1 - t; return [u * u * x0 + 2 * u * t * mx + t * t * x1, u * u * y0 + 2 * u * t * my + t * t * y1]; }), w); };
+  const maple = (x, y, ang, r, h, l) => procDraw(x, y, ang, r * 2.05, MAPLE_LEAF, h, 78, l); // v27: the real maple outline (was a five-cornered fan)
   const flowerCluster = (cx, cy) => {
     for (let i = 0; i < 7; i++) {
       const x = cx + rng.signed() * 70, y = cy - 40 - rng() * 150, r = 16 + rng() * 10, fh = flowerHue + rng.signed() * 12;
@@ -205,7 +213,7 @@ export function leafAtlasCanvas(style = 'broadleaf', hue = 105, seed = 3, flower
     for (let i = 0; i < 3; i++) { const q = main(1); items.push({ x: q[0], y: q[1], ang: rng.signed() * 0.5, k: 0.9, z: 0.6 + rng() * 0.4 }); } // tip
     items.sort((a, b) => a.z - b.z);
     g.lineCap = 'round';
-    for (const [f, w] of stems) { g.strokeStyle = bark; g.lineWidth = w; g.beginPath(); for (let i = 0; i <= 12; i++) { const q = f(i / 12); if (i) g.lineTo(q[0], q[1]); else g.moveTo(q[0], q[1]); } g.stroke(); }
+    for (const [f, w] of stems) { g.strokeStyle = bark; g.lineWidth = w; g.beginPath(); for (let i = 0; i <= 12; i++) { const q = f(i / 12); if (i) g.lineTo(q[0], q[1]); else g.moveTo(q[0], q[1]); } g.stroke(); recordTwig(Array.from({ length: 13 }, (_, i) => f(i / 12)), w); }
     const draw = (it, shadow) => {
       const h = hue + rng.signed() * 7, l = 24 + it.z * 18 + rng.signed() * 3, k = it.k;
       if (shadow) { g.save(); g.globalAlpha = 0.28; g.translate(2.5, 3.5); }
@@ -219,16 +227,45 @@ export function leafAtlasCanvas(style = 'broadleaf', hue = 105, seed = 3, flower
       }
       if (shadow) g.restore();
     };
-    for (const it of items) { draw(it, true); draw(it, false); }
+    for (const it of items) { Z = 0.05 + 0.95 * it.z; draw(it, true); draw(it, false); } Z = null;
     if (flowers) for (let i = 0; i < 12; i++) { const it = items[Math.floor(rng() * items.length)], r = 9 + rng() * 6, fh = flowerHue + rng.signed() * 12;
       for (let k = 0; k < 5; k++) { const a = (k / 5) * Math.PI * 2 + rng(); g.fillStyle = hsl(fh, 70, 70 + rng() * 12); g.beginPath(); g.ellipse(it.x + Math.cos(a) * r * 0.6, it.y - 10 + Math.sin(a) * r * 0.6, r * 0.55, r * 0.38, a, 0, 7); g.fill(); }
       g.fillStyle = hsl(48, 90, 60); g.beginPath(); g.arc(it.x, it.y - 10, r * 0.22, 0, 7); g.fill(); }
   }
+  // v26 hanging shoots (willow): one cell = a curtain W × L metres of thin shoots with long narrow leaves, base to tip up
+  // the cell. Cells 0–2 follow one another end to end: every shoot enters and leaves at the same place, and the leaves
+  // that cross a join are the same in all of them. Cell 3 is the end, where the shoots run out one by one.
+  const strandCell = (v) => {
+    const S = opts.strand, W = S.w, L = S.l, k = 256 * 0.968, n = S.shoots || 4, leafL = 0.13 * L / 0.8, end = v === 3, own = makeRng(seed * 31 + v * 7 + 1), items = [];
+    const px = (x) => 256 * 0.016 + (x / W) * k, py = (t) => 256 * 0.984 - t * k;
+    const X = (s, t) => { const c = makeRng(seed + s * 17 + v * 101), a = c.signed() * 0.05, b = c.signed() * 0.03; return W * ((s + 0.5) / n + a * Math.sin(t * Math.PI * 2) + b * Math.sin(t * Math.PI * 4)); };
+    const gap = 0.036 / 0.8, reach = leafL * 1.15 / L;
+    for (let s = 0; s < n; s++) {
+      const stop = end ? [0.97, 0.62, 0.84, 0.5, 0.74][s % 5] : 1, N = Math.round(1 / gap);
+      g.strokeStyle = hsl(58, 38, 34); g.lineWidth = 0.0035 / W * k; g.lineCap = 'round'; g.beginPath(); g.moveTo(px(X(s, -0.02)), py(-0.02));
+      for (let i = 0; i <= 24; i++) { const t = (i / 24) * (end ? stop : 1.02); g.lineTo(px(X(s, t)), py(t)); } g.stroke(); recordTwig(Array.from({ length: 13 }, (_, i) => { const t = (i / 12) * (end ? stop : 1.02); return [px(X(s, t)), py(t)]; }), g.lineWidth);
+      for (let i = 0; i < N; i++) {
+        const t = (i + 0.5) / N, shared = t > 1 - reach, R = shared ? makeRng(seed * 7 + s * 1009 + i * 13) : own, it = [t, s, (i % 2 ? 1 : -1) * R.range(0.22, 0.72), R.range(0.72, 1.12), R.signed(), R(), R()];
+        if (shared) items.push([t - 1, ...it.slice(1)]);
+        if (t < stop) { if (end) it[3] *= 1 - 0.45 * Math.pow(t / stop, 3); items.push(it); }
+      }
+    }
+    items.sort((a, b) => a[6] - b[6]); // back leaves first and darker
+    for (const [t, s, ang, len, hv, tone, z] of items) {
+      const LL = leafL * len; g.save(); g.translate(px(X(s, t)), py(t)); g.scale(k / W, k / L);
+      g.rotate(ang); const w = LL * 0.1, h = hue + hv * 9, l = 17 + 22 * z + 7 * tone; // metres here, so no pixel-sized strokes: two halves, the lit one paler, a thin midrib
+      for (const sd of [1, -1]) { g.fillStyle = hsl(h - (sd > 0 ? 3 : -2), 44, l + (sd > 0 ? 5 : -3)); g.beginPath(); g.moveTo(0, 0); g.bezierCurveTo(sd * w, -LL * 0.2, sd * w * 0.9, -LL * 0.6, 0, -LL); g.fill(); }
+      Z = 0.05 + 0.95 * z; record((q) => { q.moveTo(0, 0); q.bezierCurveTo(w, -LL * 0.2, w * 0.9, -LL * 0.6, 0, -LL); q.bezierCurveTo(-w * 0.9, -LL * 0.6, -w, -LL * 0.2, 0, 0); }, LL, w * 0.75); Z = null;
+      g.strokeStyle = hsl(h - 12, 34, l + 20, 0.7); g.lineWidth = w * 0.16; g.beginPath(); g.moveTo(0, 0); g.lineTo(0, -LL * 0.85); g.stroke(); g.restore();
+    }
+  };
   for (let v = 0; v < 4; v++) {
     hue = baseHue + (opts.hueOffsets?.[v] ?? 0);
     const [ox, oy] = cellOrigin(v);
-    g.save(); g.beginPath(); g.rect(ox, oy, 256 * S0, 256 * S0); g.clip(); g.translate(ox, oy); g.scale(S0, S0);
+    g.save(); g.beginPath(); g.rect(ox, oy, 256 * S0, 256 * S0); g.clip(); g.translate(ox, oy); g.scale(S0, S0); zN = 0;
+    if (gm) { gm.restore(); gm.save(); gm.setTransform(1, 0, 0, 1, 0, 0); gm.beginPath(); gm.rect(ox, oy, 256 * S0, 256 * S0); gm.clip(); }
     const bx = 128, by = 254;
+    if (opts.strand) { strandCell(v); g.restore(); continue; }
     if (opts.branch) { branchCell(opts.branch, v); g.restore(); continue; }
     if (opts.blossom && v === 3) { twig(bx, by, bx, 120); flowerCluster(bx, 230); g.restore(); continue; }
     if (opts.sprig) { // leafy sprig (Arbor, João Paulo Furtado, MIT — re-implemented): twig + side shoots carrying n leaves
@@ -248,7 +285,7 @@ export function leafAtlasCanvas(style = 'broadleaf', hue = 105, seed = 3, flower
       const shoot = (x0, y0, ang, length, count, k, w) => {
         const bend = rng.signed() * 0.25, at = (t) => { const a2 = ang + bend * t; return [x0 + Math.sin(a2) * length * t, y0 - Math.cos(a2) * length * t]; };
         g.strokeStyle = hsl(28, 30, 26); g.lineWidth = w; g.lineCap = 'round'; g.beginPath(); g.moveTo(x0, y0);
-        for (let i = 1; i <= 8; i++) { const q = at(i / 8); g.lineTo(q[0], q[1]); pts.push(q); } g.stroke();
+        for (let i = 1; i <= 8; i++) { const q = at(i / 8); g.lineTo(q[0], q[1]); pts.push(q); } g.stroke(); recordTwig([[x0, y0], ...pts.slice(-8)], w);
         for (let i = 0; i < count; i++) {
           const t = count > 1 ? 0.12 + 0.88 * i / (count - 1) : 1, q = at(t), L = Lf * k * (1 - 0.25 * t) * rng.range(0.85, 1.1);
           const sp = ((S.spread || 50) + rng.signed() * 12) * Math.PI / 180, dir = ang + bend * t;
@@ -268,6 +305,14 @@ export function leafAtlasCanvas(style = 'broadleaf', hue = 105, seed = 3, flower
     switch (style) {
       case 'proc': { // v19: one procedural leaf per cell (four seeds: the margin and veins differ a little)
         const sp = opts.leafShape || LEAF_SHAPES.ovate, L = 236 / Math.max(1, sp.aspect * 1.05);
+        const lay = leafLayout(sp);
+        if (lay) { // v22 compound leaf: the leaflets laid out as on the Leaves tab, each drawn as a small procedural leaf
+          const Lc = Math.min(225, 236 / Math.max(0.3, lay.width * 1.05)), one = leafShapeOf(sp);
+          g.save(); g.translate(bx, by - 2); g.rotate(rng.signed() * 0.05); g.strokeStyle = hsl(hue - 12, 35, 24); g.lineCap = 'round';
+          for (const [x0, y0, x1, y1, d] of lay.stems) { g.lineWidth = d >= 2 ? 3.2 : 2; g.beginPath(); g.moveTo(x0 * Lc, y0 * Lc); g.lineTo(x1 * Lc, y1 * Lc); g.stroke(); }
+          for (const q of lay.leaves) procDraw(q.x * Lc, q.y * Lc, q.ang, q.len * Lc, one, hue + rng.signed() * 6, 50, 34 + v * 3, v + 1);
+          g.restore(); break;
+        }
         twig(bx, by, bx, by - 14, 3);
         procDraw(bx, by - 10, rng.signed() * 0.06, Math.min(236, L), sp, hue + rng.signed() * 6, 50, 34 + v * 3, v + 1);
         break;
@@ -369,5 +414,6 @@ export function leafAtlasCanvas(style = 'broadleaf', hue = 105, seed = 3, flower
     }
     g.restore();
   }
+  if (M) c.leafCoords = M;
   return c;
 }

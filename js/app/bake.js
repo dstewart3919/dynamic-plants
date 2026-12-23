@@ -7,49 +7,40 @@ import { toGeometry, trisOf } from './geometry.js';
 // ---- impostor: the full tree rendered from 4 angles onto 4 crossed cards (final, far-distance LOD) ----
 export function bakeImpostor(parts, { views = 4, px = 512 } = {}) {
   const VIEWS = views, PX = px;
+  // v28: the pictures hold the plant's own colour (with its baked shade) and its surface direction, not finished light, so the
+  // cards are lit once, by the same sun and sky as the near tree (they used to be lit twice, which made far trees pale)
   const tmp = new THREE.Scene();
-  tmp.add(new THREE.HemisphereLight(0xe6eeff, 0x4a4030, 1.25));
-  const dl = new THREE.DirectionalLight(0xfff2dd, 1.1); dl.position.set(2, 5, 3); tmp.add(dl);
-  tmp.environment = scene.environment;
   const meshes = parts.map((p) => new THREE.Mesh(toGeometry(p.geom), p.materials));
   meshes.forEach((m) => tmp.add(m));
+  const plain = (m, k) => (m?.userData?.windAmp ? m : k === 1 ? new THREE.MeshBasicMaterial({ map: m.map || null, color: m.color, vertexColors: m.vertexColors, alphaTest: m.alphaTest, side: m.side }) : new THREE.MeshNormalMaterial({ side: m.side }));
   const box = new THREE.Box3(); meshes.forEach((m) => box.expandByObject(m));
   const c = box.getCenter(new THREE.Vector3()), sz = box.getSize(new THREE.Vector3());
   let rxz = 0.01; for (const p of parts) { const P = p.geom.position; for (let i = 0; i < P.length; i += 3) rxz = Math.max(rxz, Math.hypot(P[i] - c.x, P[i + 2] - c.z)); }
-  const S = Math.max(2 * rxz, sz.y) * 1.02, cy = box.min.y + S / 2;
-  const rt = new THREE.WebGLRenderTarget(PX, PX); rt.texture.colorSpace = THREE.SRGBColorSpace;
-  const cam = new THREE.OrthographicCamera(-S / 2, S / 2, S / 2, -S / 2, 0.01, S * 6);
-  const atlas = document.createElement('canvas'); atlas.width = PX * VIEWS; atlas.height = PX;
-  const g2 = atlas.getContext('2d'), img = g2.createImageData(PX * VIEWS, PX);
-  const buf = new Uint8Array(PX * PX * 4);
-  const prevWind = windU.uWind.value, prevClear = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha(), prevTM = renderer.toneMapping;
-  windU.uWind.value = 0; const prevOcean = windU.uOcean.value; windU.uOcean.value = 0; // no caustics / haze in baked images windU.uLodKeep.value.set(0, 2); for (const m of meshes || []) for (const q of [].concat(m.material)) if (q) q.uniformsNeedUpdate = true; renderer.setClearColor(0x000000, 0);
+  const S = Math.max(2 * rxz, sz.y) * 1.02, cy = box.min.y + S / 2, W = PX * VIEWS;
+  const cam = new THREE.OrthographicCamera(-S / 2, S / 2, S / 2, -S / 2, 0.01, S * 6), buf = new Uint8Array(PX * PX * 4);
+  const sheet = () => { const k = document.createElement('canvas'); k.width = W; k.height = PX; return k; }, atlas = sheet(), nAtlas = sheet(), img = atlas.getContext('2d').createImageData(W, PX), nImg = nAtlas.getContext('2d').createImageData(W, PX);
+  const prevWind = windU.uWind.value, prevClear = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha(), prevOcean = windU.uOcean.value;
+  windU.uWind.value = 0; windU.uOcean.value = 0; windU.uLodKeep.value.set(0, 2); windU.uLeafCover.value = windU.uCloseUp.value = 0; renderer.setClearColor(0x000000, 0);
   try {
-    for (let k = 0; k < VIEWS; k++) {
-      const th = (k * Math.PI) / VIEWS, n = new THREE.Vector3(Math.sin(th), 0, Math.cos(th));
-      cam.position.set(c.x, cy, c.z).addScaledVector(n, S * 2); cam.up.set(0, 1, 0); cam.lookAt(c.x, cy, c.z); cam.updateProjectionMatrix();
-      renderer.setRenderTarget(rt); renderer.clear(); windU.uLeafCover.value = 0; renderer.render(tmp, cam); windU.uLeafCover.value = 1;
-      renderer.readRenderTargetPixels(rt, 0, 0, PX, PX, buf);
-      for (let y = 0; y < PX; y++) for (let x = 0; x < PX; x++) { const si = (y * PX + x) * 4, di = ((PX - 1 - y) * PX * VIEWS + k * PX + x) * 4; for (let q = 0; q < 4; q++) img.data[di + q] = buf[si + q]; }
+    for (const [mode, D] of [[1, img.data], [2, nImg.data]]) {
+      const rt = new THREE.WebGLRenderTarget(PX, PX); if (mode === 1) rt.texture.colorSpace = THREE.SRGBColorSpace;
+      windU.uBake.value = mode; meshes.forEach((m, k) => { const q = parts[k].materials; m.material = Array.isArray(q) ? q.map((x) => plain(x, mode)) : plain(q, mode); for (const x of [].concat(m.material)) x.uniformsNeedUpdate = true; });
+      for (let k = 0; k < VIEWS; k++) {
+        const th = (k * Math.PI) / VIEWS, n = new THREE.Vector3(Math.sin(th), 0, Math.cos(th));
+        cam.position.set(c.x, cy, c.z).addScaledVector(n, S * 2); cam.up.set(0, 1, 0); cam.lookAt(c.x, cy, c.z); cam.updateProjectionMatrix();
+        renderer.setRenderTarget(rt); renderer.clear(); renderer.render(tmp, cam); renderer.readRenderTargetPixels(rt, 0, 0, PX, PX, buf);
+        for (let y = 0; y < PX; y++) for (let x = 0; x < PX; x++) { const si = (y * PX + x) * 4, di = ((PX - 1 - y) * W + k * PX + x) * 4; for (let q = 0; q < 4; q++) D[di + q] = buf[si + q]; }
+      }
+      rt.dispose();
     }
   } finally {
-    renderer.setRenderTarget(null); renderer.setClearColor(prevClear, prevAlpha); renderer.toneMapping = prevTM; windU.uWind.value = prevWind; windU.uOcean.value = prevOcean;
-    rt.dispose(); meshes.forEach((m) => m.geometry.dispose());
+    renderer.setRenderTarget(null); renderer.setClearColor(prevClear, prevAlpha); windU.uBake.value = 0; windU.uWind.value = prevWind; windU.uOcean.value = prevOcean; windU.uLeafCover.value = windU.uCloseUp.value = 1;
+    meshes.forEach((m) => m.geometry.dispose());
   }
-  // dilate colour into transparent texels so mip-mapping doesn't halo black
-  const W = PX * VIEWS, D = img.data, filled = new Uint8Array(W * PX);
-  for (let i = 0; i < W * PX; i++) filled[i] = D[i * 4 + 3] > 0 ? 1 : 0;
-  for (let pass = 0; pass < 6; pass++) {
-    const nf = filled.slice();
-    for (let y = 0; y < PX; y++) for (let x = 0; x < W; x++) {
-      const i = y * W + x; if (filled[i]) continue;
-      let r = 0, gg = 0, b = 0, n = 0;
-      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= W || Y >= PX) continue; const j = Y * W + X; if (filled[j]) { r += D[j * 4]; gg += D[j * 4 + 1]; b += D[j * 4 + 2]; n++; } }
-      if (n) { D[i * 4] = r / n; D[i * 4 + 1] = gg / n; D[i * 4 + 2] = b / n; nf[i] = 1; }
-    }
-    filled.set(nf);
-  }
-  g2.putImageData(img, 0, 0);
+  // spread the values into the transparent texels round the plant, so smaller mip levels don't pick up black
+  dilate(img.data, W, PX, 6); dilate(nImg.data, W, PX, 6);
+  for (let i = 0; i < nImg.data.length; i += 4) { if (!(nImg.data[i] + nImg.data[i + 1] + nImg.data[i + 2])) { nImg.data[i] = nImg.data[i + 1] = 128; nImg.data[i + 2] = 255; } nImg.data[i + 3] = 255; }
+  atlas.getContext('2d').putImageData(img, 0, 0); nAtlas.getContext('2d').putImageData(nImg, 0, 0);
   // geometry: 4 vertical cards through the trunk axis
   const pos = [], nrm = [], uv = [], wind = [], col = [], idx = [];
   for (let k = 0; k < VIEWS; k++) {
@@ -58,15 +49,14 @@ export function bakeImpostor(parts, { views = 4, px = 512 } = {}) {
     for (const [u, v] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
       const x = c.x + t[0] * (u - 0.5) * S, z = c.z + t[2] * (u - 0.5) * S, y = cy - S / 2 + v * S;
       pos.push(x, y, z);
-      const o = new THREE.Vector3(x - c.x, 0, z - c.z).normalize().multiplyScalar(0.45).add(new THREE.Vector3(0, 0.9, 0)).normalize();
-      nrm.push(o.x, o.y, o.z);
+      nrm.push(Math.sin(th), 0, Math.cos(th)); // the card's own direction: the normal map (taken square on) turns it into the plant's
       uv.push((k + 0.002 + u * 0.996) / VIEWS, v);
       const hh = Math.max(0, y) / Math.max(0.01, box.max.y); wind.push(0, 0, 0, Math.min(1, hh * hh)); col.push(1, 1, 1);
     }
     idx.push(base, base + 1, base + 2, base + 2, base + 1, base + 3);
   }
   const tex = texFrom(atlas);
-  const mat = windify(new THREE.MeshStandardMaterial({ map: tex, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.9, vertexColors: true }), 1, false, true);
+  const mat = windify(new THREE.MeshStandardMaterial({ map: tex, normalMap: new THREE.CanvasTexture(nAtlas), alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.85, vertexColors: true }), 1, false, true);
   mat.name = 'impostor'; setWindHeight(mat, box.max.y);
   return [{ name: 'impostor', geom: { position: new Float32Array(pos), normal: new Float32Array(nrm), uv: new Float32Array(uv), wind: new Float32Array(wind), color: new Float32Array(col), index: new Uint32Array(idx) }, materials: mat, role: 'impostor', uvMode: 'none' }];
 }
@@ -98,12 +88,12 @@ export function bakeOctaImpostor(parts, { grid = 8, px = 256 } = {}) {
   const atlas = document.createElement('canvas'); atlas.width = atlas.height = W;
   const g2 = atlas.getContext('2d'), img = g2.createImageData(W, W), buf = new Uint8Array(px * px * 4);
   const prevWind = windU.uWind.value, prevClear = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha();
-  windU.uWind.value = 0; const prevOcean = windU.uOcean.value; windU.uOcean.value = 0; // no caustics / haze in baked images windU.uLodKeep.value.set(0, 2); for (const m of meshes || []) for (const q of [].concat(m.material)) if (q) q.uniformsNeedUpdate = true; renderer.setClearColor(0x000000, 0);
+  windU.uWind.value = 0; const prevOcean = windU.uOcean.value; windU.uOcean.value = 0; /* no caustics / haze in baked images */ windU.uLodKeep.value.set(0, 2); for (const m of meshes || []) for (const q of [].concat(m.material)) if (q) q.uniformsNeedUpdate = true; renderer.setClearColor(0x000000, 0);
   try {
     for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
       const d = hemiDecode((i + 0.5) / N, (j + 0.5) / N);
       cam.position.copy(c).addScaledVector(d, R * 3); cam.up.set(...(Math.abs(d.y) > 0.999 ? [0, 0, -1] : [0, 1, 0])); cam.lookAt(c); cam.updateProjectionMatrix();
-      renderer.setRenderTarget(rt); renderer.clear(); windU.uLeafCover.value = 0; renderer.render(tmp, cam); windU.uLeafCover.value = 1;
+      renderer.setRenderTarget(rt); renderer.clear(); windU.uLeafCover.value = windU.uCloseUp.value = 0; renderer.render(tmp, cam); windU.uLeafCover.value = windU.uCloseUp.value = 1;
       renderer.readRenderTargetPixels(rt, 0, 0, px, px, buf);
       for (let y = 0; y < px; y++) for (let x = 0; x < px; x++) { const si = (y * px + x) * 4, di = (((N - 1 - j) * px + (px - 1 - y)) * W + i * px + x) * 4; for (let q = 0; q < 4; q++) img.data[di + q] = buf[si + q]; }
     }
@@ -169,7 +159,7 @@ export function bakeSprite(a) {
   const dl = new THREE.DirectionalLight(0xfff2dd, 1.2); dl.position.set(1.5, 4, 4); tmp.add(dl);
   tmp.environment = scene.environment;
   const prevWind = windU.uWind.value, prevClear = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha();
-  windU.uWind.value = 0; const prevOcean = windU.uOcean.value; windU.uOcean.value = 0; // no caustics / haze in baked images windU.uLodKeep.value.set(0, 2); for (const p of a.lods[0]) for (const q of [].concat(p.materials)) if (q) q.uniformsNeedUpdate = true; renderer.setClearColor(0x000000, 0);
+  windU.uWind.value = 0; const prevOcean = windU.uOcean.value; windU.uOcean.value = 0; /* no caustics / haze in baked images */ windU.uLodKeep.value.set(0, 2); for (const p of a.lods[0]) for (const q of [].concat(p.materials)) if (q) q.uniformsNeedUpdate = true; renderer.setClearColor(0x000000, 0);
   const shots = [];
   try {
     for (const g of groups) {
@@ -183,7 +173,7 @@ export function bakeSprite(a) {
       cam.position.copy(c).addScaledVector(dir, R * 2); cam.lookAt(c); cam.updateProjectionMatrix();
       const W2 = W * 2, H2 = Hh * 2; // render at 2× and downsample = anti-aliased edges
       const rt = new THREE.WebGLRenderTarget(W2, H2); rt.texture.colorSpace = THREE.SRGBColorSpace;
-      renderer.setRenderTarget(rt); renderer.clear(); windU.uLeafCover.value = 0; renderer.render(tmp, cam); windU.uLeafCover.value = 1;
+      renderer.setRenderTarget(rt); renderer.clear(); windU.uLeafCover.value = windU.uCloseUp.value = 0; renderer.render(tmp, cam); windU.uLeafCover.value = windU.uCloseUp.value = 1;
       const buf = new Uint8Array(W2 * H2 * 4); renderer.readRenderTargetPixels(rt, 0, 0, W2, H2, buf); rt.dispose();
       const big = document.createElement('canvas'); big.width = W2; big.height = H2; const bg = big.getContext('2d'), img = bg.createImageData(W2, H2);
       for (let y = 0; y < H2; y++) img.data.set(buf.subarray((H2 - 1 - y) * W2 * 4, (H2 - y) * W2 * 4), y * W2 * 4);
