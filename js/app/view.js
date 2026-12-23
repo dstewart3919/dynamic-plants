@@ -67,7 +67,7 @@ export function showAsset({ frame = false } = {}) {
 export const LOD_SCREEN = [0.7, 0.34, 0.14]; // v23: step down sooner
 const KEEP_ALL = new THREE.Vector2(0, 2), lodView = { groups: [], from: -1, t: 1 };
 const keepFor = (grp) => (r, s, c, g, mat) => { windU.uLodKeep.value.copy(grp.userData.keep); for (const m of [].concat(mat)) if (m) m.uniformsNeedUpdate = true; };
-frameHooks.push(() => { if (viewInfo.forest) { camera.updateMatrixWorld(); viewInfo.forest.update(camera); } });
+frameHooks.push((dt) => { if (viewInfo.forest) { camera.updateMatrixWorld(); viewInfo.forest.update(camera, dt); } });
 frameHooks.push((dt) => {
   const a = state.asset; if (!state.autoLod || !a?.lodsBuilt || lodView.groups.length < 2) return;
   const b = a.bounds ? new THREE.Box3(new THREE.Vector3(...a.bounds.min), new THREE.Vector3(...a.bounds.max)) : new THREE.Box3().setFromObject(assetRoot);

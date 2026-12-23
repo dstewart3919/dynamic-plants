@@ -446,4 +446,24 @@ export function materialArrays(M, depth, { hue = 0, aoMix = 0.45 } = {}) {
 }
 // bark tile sizes: quick (shown at once) and full (baked in the worker, swapped in when ready)
 export const BARK_QUICK = [128, 256], BARK_FULL = [512, 1024];
-export const barkArrays = (style, hue = 28, [W, H] = BARK_FULL, seed = 1) => materialArrays(bake(W, H, barkTexel(style, seed)), BARK_DEPTH[style] ?? 0.06, { hue: hue - 28 });
+// v30 cracks that run together leave pools of plain black, which parallax turns into holes. Where a crack is wide (distance
+// to its nearest edge past `r` px of a 256 px tile) its floor rises and shows rough inner bark; thin cracks stay as they are
+const CRACKED = { pine: 1.6, cork: 5, redwood: 4, shagbark: 4.5, mossy: 5, oak: 5, oak_thick: 5, oak_anime: 5 };
+function fillPools(M, r) {
+  const { W, H, alb, h } = M, n = W * H, D = new Float32Array(n), mean = [0, 0, 0]; let m = 0, hs = 0;
+  for (let i = 0; i < n; i++) { const l = 0.3 * alb[i * 3] + 0.59 * alb[i * 3 + 1] + 0.11 * alb[i * 3 + 2]; if (l < 0.17) D[i] = 1e4; else { m++; hs += h[i]; for (let k = 0; k < 3; k++) mean[k] += alb[i * 3 + k]; } }
+  if (!m || m === n) return M; for (let k = 0; k < 3; k++) mean[k] /= m; hs /= m;
+  for (let pass = 0; pass < 2; pass++) { // chamfer distance; twice, because the tile wraps round
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = y * W + x; if (!D[i]) continue; const l = y * W + (x + W - 1) % W, u = ((y + H - 1) % H) * W; D[i] = Math.min(D[i], D[l] + 1, D[u + x] + 1, D[u + (x + 1) % W] + 1.41, D[u + (x + W - 1) % W] + 1.41); }
+    for (let y = H - 1; y >= 0; y--) for (let x = W - 1; x >= 0; x--) { const i = y * W + x; if (!D[i]) continue; const q = y * W + (x + 1) % W, u = ((y + 1) % H) * W; D[i] = Math.min(D[i], D[q] + 1, D[u + x] + 1, D[u + (x + 1) % W] + 1.41, D[u + (x + W - 1) % W] + 1.41); }
+  }
+  const s = W / 256;
+  for (let i = 0; i < n; i++) {
+    const t = Math.max(0, Math.min(1, (D[i] / s - r) / (r * 0.9))); if (!t) continue; const k = t * t * (3 - 2 * t), u = (i % W) / W, v = Math.floor(i / W) / H, f = fbm(u, v, 28, 14, 3, 41), g = 0.3 + 0.5 * f;
+    alb[i * 3] += (mean[0] * g * 1.12 - alb[i * 3]) * k * 0.85; alb[i * 3 + 1] += (mean[1] * g - alb[i * 3 + 1]) * k * 0.85; alb[i * 3 + 2] += (mean[2] * g * 0.86 - alb[i * 3 + 2]) * k * 0.85;
+    h[i] += Math.max(0, hs * (0.42 + 0.3 * f) - h[i]) * k;
+  }
+  return M;
+}
+const barkBake = (style, W, H, seed) => { const M = bake(W, H, barkTexel(style, seed)); return CRACKED[style] ? fillPools(M, CRACKED[style]) : M; };
+export const barkArrays = (style, hue = 28, [W, H] = BARK_FULL, seed = 1) => materialArrays(barkBake(style, W, H, seed), BARK_DEPTH[style] ?? 0.06, { hue: hue - 28 });

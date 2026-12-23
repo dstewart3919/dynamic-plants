@@ -21,7 +21,7 @@ import { clusterCards, buildClumps } from '../../core/clumps.js';
 import { paintAnime } from '../../core/anime.js';
 import { generatePalm, PALM_PRESETS } from '../../core/palm.js';
 import { buildSucculent, SUCCULENT_PRESETS } from '../../core/succulent.js';
-import { MAPLE_LEAF, leafAtlasCanvas, leafMapsFrom, barkMaps, barkMapsFull, BARK_STYLES, BARK_LABELS, BARK_DEPTH } from '../../textures.js';
+import { IVY_LEAF, MAPLE_LEAF, leafAtlasCanvas, leafMapsFrom, barkMaps, barkMapsFull, BARK_STYLES, BARK_LABELS, BARK_DEPTH } from '../../textures.js';
 
 // palms + saguaro join the Trees list; the other succulents join Bushes
 const DESERT_BUSHES = ['Barrel cactus', 'Agave', 'Prickly pear'];
@@ -66,8 +66,8 @@ function treeMaterials(tp, atlas = {}) {
     const leaf = windify(new THREE.MeshStandardMaterial({ map: texFrom(leafAtlasCanvas(tp.leafStyle || 'broadleaf', tp.leafHue, 3, tp.flowerHue, atlas)), vertexColors: true, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.78 }), 1, false, true);
     leaf.name = 'leaf';
     withLeafMaps(leaf);
-    const kind = atlas.strand || tp.leafStyle === 'willow' || tp.leafStyle === 'sage' ? 'lance' : atlas.leafShape ? 'proc' : tp.leafStyle === 'maple' ? 'proc' : 'pinnate', st0 = { style: tp.leafStyle || 'broadleaf', hue: tp.leafHue, fh: tp.flowerHue };
-    if (!['needle', 'palm'].includes(tp.leafStyle)) closeLeaf(leaf, { paint: (res) => leafAtlasCanvas(st0.style, st0.hue, 3, st0.fh, { ...atlas, res, near: true }), kind, leafShape: atlas.leafShape || (kind === 'proc' ? MAPLE_LEAF : undefined), far: leaf.map.image.width, card: atlas.strand ? atlas.strand.l : (tp.leafSize || 0.4) * 1.25, depth: atlas.branch || atlas.strand ? 0.03 : 0.012 }); // v27 close-up detail
+    const kind = ['needle', 'palm'].includes(tp.leafStyle) ? 'parallel' : atlas.strand || tp.leafStyle === 'willow' || tp.leafStyle === 'sage' ? 'lance' : atlas.leafShape ? 'proc' : tp.leafStyle === 'maple' ? 'proc' : 'pinnate', st0 = { style: tp.leafStyle || 'broadleaf', hue: tp.leafHue, fh: tp.flowerHue };
+    closeLeaf(leaf, { paint: (res) => leafAtlasCanvas(st0.style, st0.hue, 3, st0.fh, { ...atlas, res, near: true }), kind, leafShape: atlas.leafShape || (kind === 'proc' ? MAPLE_LEAF : undefined), far: leaf.map.image.width, card: atlas.strand ? atlas.strand.l : (tp.leafSize || 0.4) * 1.25, depth: tp.leafStyle === 'palm' ? 0 : atlas.branch || atlas.strand || tp.leafStyle === 'needle' ? 0.03 : 0.012 }); // v27 close-up detail
     // average opaque colour of the leaf atlas (linear) -> colour of the puffed canopy
     const ac = leaf.map.image, ad = ac.getContext('2d').getImageData(0, 0, ac.width, ac.height).data, lin = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
     let r = 0, g = 0, b = 0, n = 0; for (let i = 0; i < ad.length; i += 16) if (ad[i + 3] > 128) { r += ad[i]; g += ad[i + 1]; b += ad[i + 2]; n++; }
@@ -106,6 +106,7 @@ function ivyMaterial(hue = 118) {
     ivyMats.mat?.map?.dispose(); ivyMats.mat?.dispose();
     ivyMats.mat = windify(new THREE.MeshStandardMaterial({ map: texFrom(leafAtlasCanvas('ivy', hue, 7)), vertexColors: true, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.55 }), 1, false, true);
     ivyMats.mat.name = 'ivy'; ivyMats.key = String(hue); withLeafMaps(ivyMats.mat);
+    closeLeaf(ivyMats.mat, { paint: (res) => leafAtlasCanvas('ivy', hue, 7, 330, { res, near: true }), kind: 'proc', leafShape: IVY_LEAF, far: 512, card: 0.18, depth: 0 }); // v30
   }
   if (!ivyMats.wall) { ivyMats.wall = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }); ivyMats.wall.name = 'wall'; }
   return ivyMats;

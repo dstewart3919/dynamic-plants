@@ -89,7 +89,7 @@ export function generatePalm(p, lod = 0) {
   return { bark: b, leaves: l, height: H + 0.3 * (p.frondLen ?? 2.5), crownCenter: cc, stats: { nodes: fronds, chains: fronds + 1, barkTris: b.index.length / 3, leafCards: cards, leafTris: l.index.length / 3 } };
 }
 
-const PB = { mode: 'palm', leafStyle: 'palm', barkStyle: 'palm', leafHue: 108, leaves: true, crossedCards: false, ao: 0.6, canopy: 'cards', puffLod: true };
+const PB = { mode: 'palm', leafStyle: 'palm', barkStyle: 'palm', leafHue: 108, leaves: true, crossedCards: false, ao: 0.6, canopy: 'cards', puffLod: false };
 export const PALM_PRESETS = {
   'Coconut palm': { ...PB, seed: 4, trunkHeight: 6.5, lean: 0.32, trunkRadius: 0.16, topRatio: 0.7, rings: 34, ringBulge: 0.06, flare: 0.6, fronds: 16, frondLen: 2.7, frondDroop: 0.65, leaflets: 24, leafletLen: 0.75, leafletAngle: 40, leafletDroop: 0.5, fold: 0.35, fruit: 9, fruitSize: 0.09, elevTop: 70, elevLow: -20 },
   'Date palm': { ...PB, seed: 12, trunkHeight: 5, lean: 0.05, trunkRadius: 0.24, topRatio: 0.85, rings: 40, ringBulge: 0.12, flare: 0.3, fronds: 26, frondLen: 2.4, frondDroop: 0.35, leaflets: 26, leafletLen: 0.5, leafletAngle: 55, leafletDroop: 0.2, fold: 0.6, fruit: 14, fruitSize: 0.045, fruitColor: [0.35, 0.12, 0.03], elevTop: 80, elevLow: 0, leafHue: 115 },

@@ -106,13 +106,17 @@ export function bakeOctaImpostor(parts, { grid = 8, px = 256 } = {}) {
   const tex = texFrom(atlas);
   const mat = new THREE.ShaderMaterial({
     uniforms: { uAtlas: { value: tex }, uGrid: { value: N }, uCenter: { value: c.clone() }, uSize: { value: 2 * R }, uLodKeep: windU.uLodKeep },
-    vertexShader: `uniform vec3 uCenter; uniform float uSize; varying vec2 vUv; varying vec3 vDir;
-      void main() { vec3 cW = (modelMatrix * vec4(uCenter, 1.0)).xyz; vec3 f = normalize(cameraPosition - cW);
+    vertexShader: `uniform vec3 uCenter; uniform float uSize; attribute vec2 lodF; varying vec2 vLodF; varying vec2 vUv; varying vec3 vDir;
+      void main() { vLodF = lodF; mat4 mM = modelMatrix;
+#ifdef USE_INSTANCING
+        mM = mM * instanceMatrix;
+#endif
+        float sc = length(mM[1].xyz); vec3 cW = (mM * vec4(uCenter, 1.0)).xyz; vec3 f = normalize(cameraPosition - cW);
         vec3 up = abs(f.y) > 0.999 ? vec3(0.0, 0.0, -1.0) : vec3(0.0, 1.0, 0.0); vec3 r = normalize(cross(up, f)), u = cross(f, r);
-        vec2 q = uv - 0.5; vUv = uv; vDir = transpose(mat3(modelMatrix)) * f; gl_Position = projectionMatrix * viewMatrix * vec4(cW + (r * q.x + u * q.y) * uSize, 1.0); }`,
-    fragmentShader: `uniform sampler2D uAtlas; uniform float uGrid; uniform vec2 uLodKeep; varying vec2 vUv; varying vec3 vDir;
+        vec2 q = uv - 0.5; vUv = uv; vDir = transpose(mat3(mM)) * f; gl_Position = projectionMatrix * viewMatrix * vec4(cW + (r * q.x + u * q.y) * uSize * sc, 1.0); }`,
+    fragmentShader: `uniform sampler2D uAtlas; uniform float uGrid; uniform vec2 uLodKeep; varying vec2 vLodF; varying vec2 vUv; varying vec3 vDir;
       ${OCTA_GLSL}
-      void main() { float dz = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))); if (dz < uLodKeep.x || dz >= uLodKeep.y) discard;
+      void main() { float dz = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))); if (dz < uLodKeep.x + vLodF.x || dz >= uLodKeep.y + vLodF.y) discard;
         vec4 col = octaSample(uAtlas, uGrid, vDir, vUv); if (col.a < 0.5) discard; gl_FragColor = vec4(col.rgb, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
