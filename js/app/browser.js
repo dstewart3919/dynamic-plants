@@ -27,7 +27,7 @@ function thumbOf(a) {
   const cam = new THREE.PerspectiveCamera(35, 1, r / 50, r * 20); cam.position.copy(c).add(new THREE.Vector3(0.75, 0.35, 1).normalize().multiplyScalar(r / Math.sin((35 * Math.PI) / 360) * 1.02)); cam.lookAt(c);
   const rt = new THREE.WebGLRenderTarget(PX, PX); rt.texture.colorSpace = THREE.SRGBColorSpace;
   const buf = new Uint8Array(PX * PX * 4), prevWind = windU.uWind.value, prevClear = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha();
-  windU.uWind.value = 0; const prevOcean = windU.uOcean.value; windU.uOcean.value = 0; /* no caustics / haze in baked images */ windU.uLodKeep.value.set(0, 2);
+  windU.uWind.value = windU.uStrip.value = 0; const prevOcean = windU.uOcean.value; windU.uOcean.value = 0; /* no caustics / haze in baked images */ windU.uLodKeep.value.set(0, 2);
   try { renderer.setRenderTarget(rt); renderer.setClearColor(0x1b1f26, 1); renderer.clear(); renderer.render(tmp, cam); renderer.readRenderTargetPixels(rt, 0, 0, PX, PX, buf); }
   finally { renderer.setRenderTarget(null); renderer.setClearColor(prevClear, prevAlpha); windU.uWind.value = prevWind; windU.uOcean.value = prevOcean; rt.dispose(); made.forEach((m) => m.geometry.dispose()); }
   const cv = document.createElement('canvas'); cv.width = cv.height = PX; const g = cv.getContext('2d'), im = g.createImageData(PX, PX);

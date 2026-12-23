@@ -61,7 +61,7 @@ export function closeLeaf(mat, spec) { // spec: { paint(res) → atlas canvas wi
   const U = { uNearMap: { value: null }, uLeafMap: { value: null }, uLeafDet: { value: null }, uNear: { value: new THREE.Vector4(0, spec.far, spec.depth ?? 0.03, 0.0009) } };
   mat.defines = { ...mat.defines, LEAF_CLOSE: '' };
   const st = { ...spec, U, state: 'far', fade: 0 }, prev = mat.onBeforeCompile, key = mat.customProgramCacheKey;
-  mat.userData.closeUp = st;
+  mat.userData.closeUp = st; mat.addEventListener('dispose', () => resetClose(mat)); // v35: another species, and this one's close-up sheets go
   mat.onBeforeCompile = (sh, r) => {
     prev.call(mat, sh, r); Object.assign(sh.uniforms, U, { uCloseUp: windU.uCloseUp });
     sh.fragmentShader = HEAD + sh.fragmentShader.replace('#include <map_fragment>', MAP).replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor *= nRough;').replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n  if (dH != vec2(0.0)) normal = leafBump(-vViewPosition, normal, dH, faceDirection);');
@@ -182,7 +182,7 @@ function load(st) {
     st.res = closeOpt.res; st.state = 'near'; st.canvases = null; // the canvases are in graphics memory now
   }, 60);
 }
-export function resetClose(mat) { const st = mat?.userData.closeUp; if (!st || st.state === 'far') return; for (const k of ['uNearMap', 'uLeafMap']) { st.U[k].value?.dispose(); st.U[k].value = null; } st.state = 'far'; st.fade = 0; st.U.uNear.value.x = 0; }
+export function resetClose(mat) { const st = mat?.userData.closeUp; if (!st || st.state === 'far') return; for (const k of ['uNearMap', 'uLeafMap']) { st.U[k].value?.dispose(); st.U[k].value = null; } st.U.uLeafDet.value?.dispose(); /* its canvas stays: it is sent again if needed */ st.state = 'far'; st.fade = 0; st.U.uNear.value.x = 0; }
 // each frame: is the camera near enough for the atlas to be stretched? then paint, and fade in over about half a second
 const box = new THREE.Box3(), size = new THREE.Vector2(); let boxOf = null, boxAge = 0;
 frameHooks.push((dt) => {
@@ -193,7 +193,8 @@ frameHooks.push((dt) => {
   for (const m of mats) {
     const st = m.userData.closeUp, texel = st.card / (st.far * 0.5), want = closeOpt.on && px < 1.3 * texel;
     if (want && st.state === 'far') load(st); else if (st.state === 'near' && st.res !== closeOpt.res) resetClose(m);
-    st.fade = Math.max(0, Math.min(1, st.fade + (st.state === 'near' && closeOpt.on ? dt / 0.5 : -dt / 0.5))); st.U.uNear.value.x = st.fade * st.fade * (3 - 2 * st.fade);
+    st.idle = want ? 0 : (st.idle || 0) + dt; if (st.state === 'near' && st.idle > 12 && st.fade === 0) { resetClose(m); st.idle = 0; } // v35: far away for a while: give the memory back (they are painted again when needed)
+    st.fade = Math.max(0, Math.min(1, st.fade + (st.state === 'near' && closeOpt.on && st.idle < 12 ? dt / 0.5 : -dt / 0.5))); st.U.uNear.value.x = st.fade * st.fade * (3 - 2 * st.fade);
   }
 });
 // for the export: the shader as a snippet

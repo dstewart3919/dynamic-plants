@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { toGeometry, trisOf } from './geometry.js';
 import { farMaterial } from './shading.js';
+import { combineParts } from './combine.js';
 
 export const shadowOnly = (mesh) => { // casts a shadow but draws nothing in the picture itself
   const g = mesh.geometry; mesh.castShadow = true; mesh.receiveShadow = false; mesh.frustumCulled = false;
@@ -22,8 +23,8 @@ export function makeForest(grove, screen, keep) {
     const items = its.map((it) => ({ m: new THREE.Matrix4().compose(new THREE.Vector3(it.x, 0, it.z), q.setFromAxisAngle(up, it.yaw).clone(), new THREE.Vector3(it.s, it.s, it.s)), c: new THREE.Vector3(it.x, c.y * it.s, it.z), r: (r + Math.hypot(c.x, c.z)) * it.s, lod: -1, from: -1, t: 1 }));
     const mk = (part, name, far = false) => { const m = new THREE.InstancedMesh(toGeometry(part.geom), far ? farMaterial(part.materials) : part.materials, items.length); m.name = name; m.count = 0; m.frustumCulled = false; m.receiveShadow = true; m.customDepthMaterial = depthOf(part.materials); m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.fade = new THREE.InstancedBufferAttribute(new Float32Array(items.length * 2), 2); m.fade.setUsage(THREE.DynamicDrawUsage); m.geometry.setAttribute('lodF', m.fade); root.add(m); return m; };
     const lv = a.shadowParts && a.lods[2]?.some((p) => p.name === 'canopy_puff') && !a.lods[0].some((p) => p.name === 'canopy_puff') ? a.lods.map((L, i) => (i === 2 ? a.shadowParts() : L)) : a.lods; // leafy LOD2 cards rather than the puffed canopy: about the same triangles
-    const levels = lv.map((L, i) => L.filter((p) => !p.instances).map((p) => { const m = mk(p, `grove_${p.name}_L${i}`, i >= 2); m.onBeforeRender = keep; m.castShadow = !a.shadowParts && !p.noShadow && p.role !== 'impostor'; return m; }));
-    const shadows = a.shadowParts ? a.shadowParts().map((p) => shadowOnly(mk(p, `grove_shadow_${p.name}`))) : [];
+    const levels = lv.map((L, i) => (i ? combineParts(L.filter((p) => !p.instances)) : L.filter((p) => !p.instances)).map((p) => { const m = mk(p, `grove_${p.name}_L${i}`, i >= 2); m.onBeforeRender = keep; m.castShadow = !a.shadowParts && !p.noShadow && p.role !== 'impostor'; return m; }));
+    const shadows = a.shadowParts ? combineParts(a.shadowParts()).map((p) => shadowOnly(mk(p, `grove_shadow_${p.name}`))) : [];
     vs.push({ items, levels, shadows, tris: lv.map(trisOf) });
   });
   const fr = new THREE.Frustum(), pm = new THREE.Matrix4(), last = new THREE.Matrix4().set(...new Array(16).fill(0)), stats = { drawn: 0, total: grove.items.length, perLod: [] };

@@ -9,7 +9,8 @@ Procedural plants for game worlds, in the browser (three.js r160, no build step)
 - **Close up:** sharper leaves, parallax between them, veins, twigs and fine bark fade in as you zoom. Double-tap to fly to a point.
 - **Performance:** a triangle budget, leaf cards trimmed to the leaf, light shadows, simpler shading for far trees, and forests of up to 500 trees that pick their own detail. The Speed button measures a frame.
 - **Destruction:** slice a tree with a drawn line, tap to set off a small or large blast, or fell it from pre-cut pieces. Real cuts with rings and grain inside, torn breaks, crowns that crush when they land.
-- **Season and weather:** fruit, nuts and cones in season, rain-wet bark with drips, falling leaves, limbs that sag under their weight and snow.
+- **Season and weather:** fruit, nuts and cones in season, rain-wet bark with drips, falling leaves, limbs that sag under their weight and snow. Strong wind snaps limbs and strips leaves.
+- **Trunk age:** one slider from a smooth sapling to a ribbed, burled veteran.
 - **Save and share:** keep a plant in the browser, or copy a link that opens the same plant.
 - **Wind:** a shared Wind v2 shader with gusts, bend, flutter, cursor push and snow. Exported as `wind_vertex.glsl`.
 - **LODs:** each level regenerates the plant at lower detail; the last level is a 4-card or octahedral impostor, or tuft cards. Auto LOD previews distance switching with a dithered cross-fade.
