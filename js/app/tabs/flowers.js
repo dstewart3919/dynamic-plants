@@ -1,4 +1,5 @@
 // Flowers tab: fractal stems + procedural heads, K variant meshes scattered as instances.
+import { grownParams } from '../../core/growth.js';
 import * as THREE from 'three';
 import { busy, debounce, slug } from '../dom.js';
 import { windify, setWindHeight, setLook, glowify, tipGlow } from '../shading.js';
@@ -16,7 +17,7 @@ glowify(flowerMat, { value: 1 }); // v20 glowing blooms (geom.extra.glow, export
 // panel params -> asset (sets the global look)
 function buildFlowers(src) {
   setLook();
-  const P = structuredClone(src), K = Math.max(1, Math.round(P.variants));
+  const P = structuredClone(grownParams('flowers', src)), K = Math.max(1, Math.round(P.variants));
   const V = makeVariants(P, K), inst = scatter(P, K);
   const per = perVariant(inst, V.length);
   const paint = (g) => (P.anime ? paintAnime(g, animeOpts(P)) : g);
@@ -101,4 +102,4 @@ function panelFlowers(B) {
   regenIfStale('flower', re);
 }
 
-export const flowersTab = { keep: { live: () => flowerP, name: (p) => p.species, base: (n) => FLOWER_PRESETS[n] && { species: n, ...structuredClone(FLOWER_PRESETS[n]) } }, panel: panelFlowers, presets: () => Object.keys(FLOWER_PRESETS), build: (name) => buildFlowers({ species: name, ...structuredClone(FLOWER_PRESETS[name]) }) };
+export const flowersTab = { keep: { live: () => flowerP, name: (p) => p.species, base: (n) => FLOWER_PRESETS[n] && { species: n, ...structuredClone(FLOWER_PRESETS[n]) } }, panel: panelFlowers, regen: regenFlowers, stage: (g) => buildFlowers({ ...flowerP, growth: g }), presets: () => Object.keys(FLOWER_PRESETS), build: (name) => buildFlowers({ species: name, ...structuredClone(FLOWER_PRESETS[name]) }) };

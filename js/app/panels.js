@@ -11,10 +11,15 @@ import { WIND_ENCODING } from '../core/tree.js';
 let wet = null; // the underwater tab, once visited (it brings the ocean with it)
 export const TABS = {};
 export const registerTab = (id, tab) => { TABS[id] = tab; };
+// v38: how grown the plant is. It turns the size sliders down together (core/growth.js); 1 leaves no trace in the settings
+function growthRow(B, tab) {
+  if (!tab.regen) return; const P = tab.keep.live(), v = { g: P.growth ?? 1 };
+  B.slider('🌱 Growth', v, 'g', 0, 1, 0.01, () => { if (v.g < 0.999) P.growth = v.g; else delete P.growth; tab.regen(); });
+}
 export function renderPanel() {
   const tab = TABS[state.tab];
   const p = $('#panel'); p.innerHTML = '';
-  { const B = builder(p); tab.panel(B); spriteSection(B); }
+  { const B = builder(p); growthRow(B, tab); tab.panel(B); spriteSection(B); }
   // order matters: the ocean holds whatever fog is current while it is on, so it must let go before the underwater
   // look restores the studio fog (else the underwater fog came back on the other tabs: the blue tint bug, v19)
   if (tab.underwater) { setUnderwaterLook(true); tab.setOcean(true); wet = tab; } else { wet?.setOcean(false); setUnderwaterLook(false); }

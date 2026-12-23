@@ -30,7 +30,7 @@ export function instanceArrays(list) {
 }
 // merged copy of every instance (for engines/viewers without instancing)
 export function bakePatch(a, lod = 0) {
-  const parts = a.lods[lod], pos = [], nrm = [], col = [], wind = [], idx = [];
+  const parts = a.lods[lod], uvs = parts.every((p) => p.geom.uv) ? [] : null, pos = [], nrm = [], col = [], wind = [], idx = [];
   const m4 = new THREE.Matrix4(), n3 = new THREE.Matrix3(), v = new THREE.Vector3();
   for (const p of parts) {
     const g = p.geom, I = p.instances;
@@ -41,10 +41,10 @@ export function bakePatch(a, lod = 0) {
         v.fromArray(g.position, k * 3).applyMatrix4(m4); pos.push(v.x, v.y, v.z);
         v.fromArray(g.normal, k * 3).applyMatrix3(n3).normalize(); nrm.push(v.x, v.y, v.z);
         col.push(Math.min(1, g.color[k * 3] * tint[0]), Math.min(1, g.color[k * 3 + 1] * tint[1]), Math.min(1, g.color[k * 3 + 2] * tint[2]));
-        wind.push(g.wind[k * 4], g.wind[k * 4 + 1], (g.wind[k * 4 + 2] + i * 0.381) % 1, g.wind[k * 4 + 3]);
+        uvs?.push(g.uv[k * 2], g.uv[k * 2 + 1]); wind.push(g.wind[k * 4], g.wind[k * 4 + 1], (g.wind[k * 4 + 2] + i * 0.381) % 1, g.wind[k * 4 + 3]);
       }
       for (const t of g.index) idx.push(base + t);
     }
   }
-  return { position: new Float32Array(pos), normal: new Float32Array(nrm), color: new Float32Array(col), wind: new Float32Array(wind), index: new Uint32Array(idx) };
+  return { position: new Float32Array(pos), normal: new Float32Array(nrm), color: new Float32Array(col), wind: new Float32Array(wind), index: new Uint32Array(idx), ...(uvs ? { uv: new Float32Array(uvs) } : {}) };
 }

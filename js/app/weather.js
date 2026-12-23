@@ -39,6 +39,6 @@ export function showWeather(a) { // called when an asset is shown
   const k = a && ['tree', 'bush'].includes(a.kind) && a.leaves0 ? a : null; if (k === cur) return; cur = k; clear(); key = ''; }
 frameHooks.push(() => {
   windU.uWet.value += (weather.wet - windU.uWet.value) * 0.08; if (Math.abs(weather.wet - windU.uWet.value) < 0.004) windU.uWet.value = weather.wet; if (!cur) return;
-  const p = cur.info?.params || {}, t = cur.info?.season, amount = weather.fall * (t === 'autumn' || (p.leafHue ?? 100) < 60 ? 1 : t === 'winter' ? 0 : 0.07) * (0.7 + 0.3 * Math.min(2, windU.uWind.value)) + (weather.fall > 0 && t !== 'winter' ? 0.75 * Math.max(0, windU.uWind.value - 1.7) : 0), need = amount > 0.004 || (weather.wet > 0 && weather.drips);
+  const p = cur.info?.params || {}, t = cur.info?.season, amount = (p.growth < 0.45 ? 0 : 1) * weather.fall * (t === 'autumn' || (p.leafHue ?? 100) < 60 ? 1 : t === 'winter' ? 0 : 0.07) * (0.7 + 0.3 * Math.min(2, windU.uWind.value)) + (weather.fall > 0 && t !== 'winter' ? 0.75 * Math.max(0, windU.uWind.value - 1.7) : 0), need = amount > 0.004 || (weather.wet > 0 && weather.drips);
   if (need && !key) { key = 'on'; build(cur); } const vis = assetRoot.visible; if (leaves) { leaves.visible = vis && amount > 0.004; leaves.material.userData.U.uAmount.value = Math.min(1, amount); leaves.geometry.instanceCount = Math.max(1, Math.ceil(N * Math.min(1, amount))); } if (drops) drops.visible = vis && weather.drips && windU.uWet.value > 0.02;
 });

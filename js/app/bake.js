@@ -146,9 +146,11 @@ function dilate(D, W, H, passes) {
 }
 
 // crossed tuft cards as the last LOD for any instanced asset, only when they save triangles
+// v37 a variant and what hangs on it (parts with `of`) are one picture
+export const byVariant = (parts) => parts.filter((p) => !p.of).map((p) => [p, ...parts.filter((q) => q.of === p.name)]);
 export function tuftCardsLod(l2, l0) {
-  if (4 * l2.length > trisOf(l2) * 0.8) return l2;
-  return l0.map((q) => { const [imp] = bakeImpostor([q], { views: 2, px: 256 }); return { ...imp, name: q.name, instances: q.instances, variant: q.variant }; });
+  if (4 * byVariant(l2).length > trisOf(l2) * 0.8) return l2;
+  return byVariant(l0).map((G) => { const q = G[0], [imp] = bakeImpostor(G.filter((p) => p.role !== 'hair'), { views: 2, px: 256 }); return { ...imp, name: q.name, instances: q.instances, variant: q.variant }; });
 }
 
 // ============ 2D SPRITE MODE ============
@@ -157,7 +159,7 @@ export function tuftCardsLod(l2, l0) {
 // The quad keeps a _WIND attribute (a = v²), so it can still sway in-engine.
 export const spriteOpt = { px: 512, tilt: 0, view: false };
 export function bakeSprite(a) {
-  const groups = a.flowers ? a.lods[0].map((p) => [p]) : [a.lods[0]];
+  const groups = a.flowers ? byVariant(a.lods[0]) : [a.lods[0]];
   const tmp = new THREE.Scene();
   tmp.add(new THREE.HemisphereLight(0xe6eeff, 0x4a4030, 1.3));
   const dl = new THREE.DirectionalLight(0xfff2dd, 1.2); dl.position.set(1.5, 4, 4); tmp.add(dl);

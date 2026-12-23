@@ -1,4 +1,5 @@
 // Grass tab: Bezier blades in Voronoi clumps (+ seed heads), K variants scattered as instances; optional meadow mix.
+import { grownParams } from '../../core/growth.js';
 import * as THREE from 'three';
 import { busy, debounce, slug } from '../dom.js';
 import { windU, windify, setWindHeight, setLook, texFrom, parallaxify } from '../shading.js';
@@ -73,12 +74,12 @@ function groundGeom(P, all) {
 // panel params -> asset (sets the global look)
 function buildGrassPatch(src) {
   setLook({ trans: src.translucency ?? 0.6, dew: src.dew ?? 0, sheen: src.sheen ?? 0 });
-  const P = structuredClone(src), K = Math.max(1, Math.round(P.variants));
+  const P = structuredClone(grownParams('grass', src)), K = Math.max(1, Math.round(P.variants));
   const V = makeGrassVariants(P, K), inst = scatterGrass(P, K);
   const per = perVariant(inst, V.length);
   let FP = null, FV = [], finst = [], fper = [];
   if (P.mixSpecies && P.mixSpecies !== 'none' && P.mixCount > 0) {
-    FP = { ...structuredClone(FLOWER_PRESETS[P.mixSpecies]), count: P.mixCount, patchRadius: P.patchRadius * 0.92, seed: P.seed + 77, variants: 3, clump: 0.55 };
+    FP = { ...structuredClone(grownParams('flowers', { ...FLOWER_PRESETS[P.mixSpecies], growth: P.growth })), count: P.mixCount, patchRadius: P.patchRadius * 0.92, seed: P.seed + 77, variants: 3, clump: 0.55 };
     FV = makeVariants(FP, 3); finst = scatter(FP, 3);
     fper = perVariant(finst, FV.length);
   }
@@ -186,4 +187,4 @@ function panelGrass(B) {
   regenIfStale('grass', re);
 }
 
-export const grassTab = { keep: { live: () => grassP, name: (p) => p.species, base: (n) => GRASS_PRESETS[n] && { species: n, ...GROUND_UI, ...structuredClone(GRASS_PRESETS[n]) } }, panel: panelGrass, presets: () => Object.keys(GRASS_PRESETS), build: (name) => buildGrassPatch({ species: name, ...GROUND_UI, ...structuredClone(GRASS_PRESETS[name]) }) };
+export const grassTab = { keep: { live: () => grassP, name: (p) => p.species, base: (n) => GRASS_PRESETS[n] && { species: n, ...GROUND_UI, ...structuredClone(GRASS_PRESETS[n]) } }, panel: panelGrass, regen: regenGrass, stage: (g) => buildGrassPatch({ ...grassP, growth: g }), presets: () => Object.keys(GRASS_PRESETS), build: (name) => buildGrassPatch({ species: name, ...GROUND_UI, ...structuredClone(GRASS_PRESETS[name]) }) };

@@ -15,7 +15,7 @@ const catalog = (k) => () => import('./app/tabs/catalog.js').then((m) => m[k]);
 const LATER = {
   flowers: () => import('./app/tabs/flowers.js').then((m) => m.flowersTab), grass: () => import('./app/tabs/grass.js').then((m) => m.grassTab),
   underwater: () => import('./app/tabs/underwater.js').then((m) => m.underwaterTab), alien: () => import('./app/tabs/alien.js').then((m) => m.alienTab),
-  ferns: catalog('fernsTab'), mushrooms: catalog('mushroomsTab'), moss: catalog('mossTab'), crops: catalog('cropsTab'), tropical: catalog('tropicalTab'), climbers: catalog('climbersTab'), leaves: catalog('leavesTab'),
+  ferns: catalog('fernsTab'), mushrooms: catalog('mushroomsTab'), moss: catalog('mossTab'), crops: catalog('cropsTab'), tropical: catalog('tropicalTab'), climbers: catalog('climbersTab'), leaves: catalog('leavesTab'), produce: () => import('./app/tabs/produce.js').then((m) => m.produceTab),
 };
 const loading = {};
 const loadTab = (id) => (loading[id] ??= LATER[id] ? LATER[id]().then((tab) => { registerTab(id, tab); if (state.tab === id) renderPanel(); }).catch((e) => { delete loading[id]; toast(`This tab could not load (${e.message}). Try again.`, true); }) : Promise.resolve());
@@ -40,6 +40,8 @@ $('#btnSpeed').addEventListener('click', async (e) => { const b = e.currentTarge
 
 $('#btnSaved').addEventListener('click', async () => { await loadTab(state.tab); openSaved(loadTab); });
 window.addEventListener('hashchange', () => { if (location.hash.startsWith('#p=')) openPlant(location.hash, loadTab); });
+$('#btnGrow').addEventListener('click', async () => { await loadTab(state.tab); (await import('./app/grow.js')).toggleGrow(); });
+for (const b of document.querySelectorAll('#toolbar button:not(#btnGrow), #btnExport')) b.addEventListener('click', () => { if ($('#growBar')) $('#growBar').lastChild.click(); }, true); // any other tool works on the plant itself
 $('#btnSlice').addEventListener('click', () => toggleSlice());
 for (const k of ['small', 'large']) $(`#btnBlast${k}`).addEventListener('click', () => toggleBlast(k));
 $('#btnRestore').addEventListener('click', () => resetTree());

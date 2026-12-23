@@ -1,5 +1,6 @@
 // Underwater tab: kelp, seagrass, algae, aquarium plants, lilies, anemones, sea fans (sway with the wind = current)
 // and rigid corals/sponges (_WIND = 0). Same instancing path as flowers/grass.
+import { grownParams } from '../../core/growth.js';
 import * as THREE from 'three';
 import { busy, debounce, toast, slug } from '../dom.js';
 import { windify, setWindHeight, setLook, windState, applyWind, glowify, tipGlow } from '../shading.js';
@@ -19,7 +20,7 @@ glowify(aquaMat, { value: 1 }); // v20 bioluminescence (geom.extra.glow, exporte
 // panel params -> asset (sets the global look)
 function buildUnderwater(src) {
   setLook({ trans: 0.8 });
-  const P = structuredClone(src), K = Math.max(1, Math.round(P.variants));
+  const P = structuredClone(grownParams('underwater', src)), K = Math.max(1, Math.round(P.variants));
   const V = makeAquaticVariants(P, K), inst = scatter(P, K);
   const per = perVariant(inst, V.length);
   const paint = (g) => (P.anime ? paintAnime(g, animeOpts(P)) : g);
@@ -79,4 +80,4 @@ function panelUnderwater(B) {
   regenIfStale('underwater', re);
 }
 
-export const underwaterTab = { keep: { live: () => aquaP, name: (p) => p.species, base: (n) => AQUATIC_PRESETS[n] && { species: n, ...structuredClone(AQUATIC_PRESETS[n]) } }, panel: panelUnderwater, underwater: true, setOcean, oceanOpt, presets: () => Object.keys(AQUATIC_PRESETS), build: (name) => buildUnderwater({ species: name, ...structuredClone(AQUATIC_PRESETS[name]) }) };
+export const underwaterTab = { keep: { live: () => aquaP, name: (p) => p.species, base: (n) => AQUATIC_PRESETS[n] && { species: n, ...structuredClone(AQUATIC_PRESETS[n]) } }, panel: panelUnderwater, regen: regenUnderwater, stage: (g) => buildUnderwater({ ...aquaP, growth: g }), underwater: true, setOcean, oceanOpt, presets: () => Object.keys(AQUATIC_PRESETS), build: (name) => buildUnderwater({ species: name, ...structuredClone(AQUATIC_PRESETS[name]) }) };

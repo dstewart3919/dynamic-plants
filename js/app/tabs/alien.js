@@ -137,7 +137,7 @@ function panelAlien(B) {
   const H = B.section('Species');
   H.select('Family', alienP, 'family', fams.map((f) => [f.id, f.name]), re);
   H.slider('Seed', alienP, 'seed', 1, 9999, 1, re);
-  H.buttons([['🎲 New species', () => { alienP.seed = 1 + Math.floor(Math.random() * 9999); renderPanel(); re(); }], ['🔀 Random family', () => { const l = families(); alienP.family = l[Math.floor(Math.random() * l.length)].id; renderPanel(); re(); }]]);
+  H.buttons(['🎲 New species', () => { alienP.seed = 1 + Math.floor(Math.random() * 9999); renderPanel(); re(); }], ['🔀 Random family', () => { const l = families(); alienP.family = l[Math.floor(Math.random() * l.length)].id; renderPanel(); re(); }]);
   const f = lib.FAMILIES.get(alienP.family);
   if (f && alienP.world === 'none') B.note(`<b>${f.name}</b> — ${f.about || ''} <i>(${HABITAT_NAMES[f.habitat] || f.habitat}${f.water ? ', grows under water' : ''})</i>`);
   if (state.asset?.info?.species) B.note(`This one: <b>${state.asset.info.species.common}</b> <i>${state.asset.info.species.latin}</i>`);
@@ -170,7 +170,7 @@ const presetList = () => {
 const FIRST = { ...alienP };
 export const alienTab = {
   keep: { live: () => alienP, name: (p) => p.family, base: (n) => lib?.FAMILIES.get(n) && { ...FIRST, family: n } },
-  panel: panelAlien, ready: alienReady, presets: presetList,
+  panel: panelAlien, stage: (g) => buildAlien({ ...alienP, stage: alienP.stage * g }), ownAge: (g) => { alienP.stage *= g; regenAlien(); }, ready: alienReady, presets: presetList,
   pick: (name) => { Object.assign(alienP, { family: name.split(' · ').pop(), seed: 7, world: 'none', habitat: 'all' }); renderPanel(); regenAlien(); },
   build: (name) => buildAlien({ ...alienP, family: name.split(' · ').pop(), seed: 7, world: 'none', detail: 0.4 }),
 };

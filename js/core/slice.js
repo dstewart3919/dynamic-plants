@@ -101,7 +101,7 @@ export function sliceBody(B, n, d, accept = () => true, rough = null) {
     const ccw = ar > 0, cut = { c: l.c, n, r: l.r, elem: l.elem, area: Math.abs(ar), welds: [weldOf(l.K[0], 0), weldOf(l.K[0], 1)], rim: O };
     for (const side of [0, 1]) { // side 1 lies on +n: its face looks along −n
       const s = side ? -1 : 1, base = V.weld.length; if (rough && T.length / 3 >= 3 && tear(B, l, O, l.K.map((k) => weldOf(k, side)), l.K.map((k) => edge.get(`${k},${side}`) || []), n, s, ccw, rough, rimV.get(l.K[0]))) continue;
-      Q.forEach((p, i) => { const e = l.elem, ax = B.axis?.(p, e), off = ax ? v3.sub(p, ax.q) : v3.sub(p, l.c), far = v3.len(off), R = ax && far > ax.r * 1.06 ? far * 1.12 : Math.max(ax?.r || l.r, far); V.pos.push(...p); /* out in a root flare there is no bark edge: keep it wood */ V.nrm.push(n[0] * s, n[1] * s, n[2] * s); V.uv.push(0.5 + v3.dot(off, e1) / (2.1 * Math.max(R, l.r)), 0.5 + v3.dot(off, e2) / (2.1 * Math.max(R, l.r))); V.col.push(1, 1, 1); V.age.push(0); V.elem.push(e); V.rad.push(ax?.r ?? 0.05); swayAt(V, rimV.get(l.K[i] ?? l.K[0])); V.core.push(...off, R); V.weld.push(i < l.K.length ? weldOf(l.K[i], side) : B.welds++); });
+      Q.forEach((p, i) => { const e = l.elem, ax = B.axis?.(p, e), off = ax ? v3.sub(p, ax.q) : v3.sub(p, l.c), far = v3.len(off), R = ax && far > ax.r * 1.06 ? far * 1.12 : Math.max(ax?.r || l.r, far); V.pos.push(...p); /* out in a root flare there is no bark edge: keep it wood */ V.nrm.push(n[0] * s, n[1] * s, n[2] * s); V.uv.push(0.5 + v3.dot(off, e1) / (2.1 * Math.max(R, l.r)), 0.5 + v3.dot(off, e2) / (2.1 * Math.max(R, l.r))); V.col.push(1, 1, 1); V.age.push(0); V.elem.push(e); V.rad.push(ax?.r ?? 0.05); swayAt(V, rimV.get(l.K[i] ?? l.K[0])); if (B.frame) V.core.push(...B.frame(p), 1); else V.core.push(...off, R); V.weld.push(i < l.K.length ? weldOf(l.K[i], side) : B.welds++); });
       for (let t = 0; t < T.length; t += 3) { const [a, b, c] = [T[t], T[t + 1], T[t + 2]].map((i) => base + i); if (ccw === (s > 0)) B.cap.push(a, b, c); else B.cap.push(a, c, b); }
     }
     cuts.push(cut);
@@ -133,17 +133,23 @@ function tear(B, l, O, welds, edges, n, s, ccw, { rng, rim = 1 }, like) {
 /** What still holds together → [bodies] (one entry if nothing came loose) */
 export function splitBody(B) {
   const { V } = B, U = range(B.welds); for (const L of [B.bark, B.cap]) for (let t = 0; t < L.length; t += 3) { join(U, V.weld[L[t]], V.weld[L[t + 1]]); join(U, V.weld[L[t]], V.weld[L[t + 2]]); } for (const [a, b] of B.bonds) join(U, a, b);
-  const out = new Map(), of = (w) => { const r = find(U, w); let q = out.get(r); if (!q) out.set(r, q = { V: { pos: [], nrm: [], uv: [], col: [], age: [], elem: [], core: [], weld: [], rad: [], sway: [] }, bark: [], cap: [], welds: 0, bonds: [], groups: [], caps: [], skeleton: B.skeleton, H: B.H, axis: B.axis, m: new Map(), w: new Map() }); return q; };
+  const out = new Map(), of = (w) => { const r = find(U, w); let q = out.get(r); if (!q) out.set(r, q = { V: { pos: [], nrm: [], uv: [], col: [], age: [], elem: [], core: [], weld: [], rad: [], sway: [] }, bark: [], cap: [], welds: 0, bonds: [], groups: [], caps: [], skeleton: B.skeleton, H: B.H, axis: B.axis, frame: B.frame, src: B.src, solid: B.solid, m: new Map(), w: new Map() }); return q; };
   const W = (q, w) => { if (!q.w.has(w)) q.w.set(w, q.welds++); return q.w.get(w); };
   const copy = (q, i) => { if (q.m.has(i)) return q.m.get(i); const k = q.V.weld.length; q.m.set(i, k); for (const [f, z] of [['pos', 3], ['nrm', 3], ['uv', 2], ['col', 3], ['age', 1], ['elem', 1], ['core', 4], ['rad', 1], ['sway', 12]]) for (let c = 0; c < z; c++) q.V[f].push(V[f][i * z + c]); q.V.weld.push(W(q, V.weld[i])); return k; };
   for (const f of ['bark', 'cap']) { const L = B[f]; for (let t = 0; t < L.length; t++) { const q = of(V.weld[L[t]]); q[f].push(copy(q, L[t])); } }
   for (const [a, b] of B.bonds) { const q = of(a); q.bonds.push([W(q, a), W(q, b)]); } for (const g of B.groups) { const q = of(g.weld); q.groups.push({ ...g, weld: W(q, g.weld) }); } for (const c of B.caps) { const q = of(c.weld); q.caps.push({ ...c, weld: W(q, c.weld) }); }
   const R = [...out.values()].filter((q) => q.bark.length || q.cap.length > 36); /* a splinter cut off its face is gone, not a body of its own */ for (const q of R) { q.map = (w) => q.w.get(w); delete q.m; } return R;
 }
+/** Cuts that meet in one line leave a sliver there: drop pieces thinner than `size`; whatever hung on them goes to the nearest real piece. */
+export function dropCrumbs(parts, size) {
+  const thin = (B) => { const P = B.V.pos, lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9]; for (let i = 0; i < P.length; i++) { lo[i % 3] = Math.min(lo[i % 3], P[i]); hi[i % 3] = Math.max(hi[i % 3], P[i]); } return [0, 1, 2].filter((k) => hi[k] - lo[k] < size).length >= 2; }, good = parts.filter((B) => !thin(B)); if (!good.length || good.length === parts.length) return parts;
+  for (const B of parts) if (!good.includes(B)) for (const g of B.groups) { const p = B.V.pos; let best = null, bd = Infinity; for (const G of good) for (let i = 0; i < G.V.pos.length; i += 9) { const d = (G.V.pos[i] - p[0]) ** 2 + (G.V.pos[i + 1] - p[1]) ** 2 + (G.V.pos[i + 2] - p[2]) ** 2; if (d < bd) { bd = d; best = [G, G.V.weld[i / 3]]; } } best[0].groups.push({ ...g, weld: best[1] }); }
+  return good;
+}
 /** How stiffly each vertex's wood stands up to being landed on: its radius, the stem's own line counting 2.5 times. → { of(vertex), bends: below this it gives } */
 export function stiffness(B) {
   const { V } = B, stem = B.stems ??= new Set((B.skeleton || []).filter((s) => s.level === 0).map((s) => s.elem)); let maxR = 0; for (const i of B.bark.length ? B.bark : B.cap) maxR = Math.max(maxR, V.rad[i]);
-  return { of: (i) => V.rad[i] * (stem.has(V.elem[i]) ? 2.5 : 1), bends: Math.max(0.004, Math.min(0.12, maxR * 0.42)) };
+  if (B.solid) return { of: () => 1, bends: 0.004 }; return { of: (i) => V.rad[i] * (stem.has(V.elem[i]) ? 2.5 : 1), bends: Math.max(0.004, Math.min(0.12, maxR * 0.42)) };
 }
 /** Mass, balance point, spin resistance, contact points. Thick wood weighs more: area × radius. */
 export function bodyMass(B, density = 650) {
@@ -151,7 +157,7 @@ export function bodyMass(B, density = 650) {
   const skin = B.bark.length ? B.bark : B.cap; for (let t = 0; t < skin.length; t += 3) { const [a, b, c] = [0, 1, 2].map((k) => V.pos.slice(skin[t + k] * 3, skin[t + k] * 3 + 3)), m = v3.mul(v3.add(v3.add(a, b), c), 1 / 3), w = (v3.len(v3.cross(v3.sub(b, a), v3.sub(c, a))) / 2) * 0.5 * V.rad[skin[t]] * density; M += w; for (let k = 0; k < 3; k++) C[k] += m[k] * w; S.push([m, w]); lo = Math.min(lo, a[1], b[1], c[1]); }
   if (M > 0) for (let k = 0; k < 3; k++) C[k] /= M; const light = M < 0.05 ? 0.05 / Math.max(1e-6, M) : 1; M = Math.max(M, 0.05); const I = [0, 0, 0, 0, 0, 0]; // xx yy zz xy xz yz
   for (const [p, w] of S) { const [x, y, z] = v3.sub(p, C); I[0] += w * (y * y + z * z); I[1] += w * (x * x + z * z); I[2] += w * (x * x + y * y); I[3] -= w * x * y; I[4] -= w * x * z; I[5] -= w * y * z; }
-  for (let k = 0; k < 6; k++) I[k] *= light; const eps = M * 4e-4; I[0] += eps; I[1] += eps; I[2] += eps;
+  for (let k = 0; k < 6; k++) I[k] *= light; const eps = M * (B.solid ? B.solid * B.solid * 0.02 : 4e-4); I[0] += eps; I[1] += eps; I[2] += eps;
   const { of: stiff, bends } = stiffness(B), pick = new Set(), give = new Set(), dirs = []; /* under `bends` thick, wood gives instead of holding the piece up */ for (let i = 0; i < 26; i++) { const y = 1 - (2 * (i + 0.5)) / 26, r = Math.sqrt(1 - y * y), a = i * 2.39996; dirs.push([r * Math.cos(a), y, r * Math.sin(a)]); }
   const nV = V.weld.length; for (const D of dirs) { let b = -1, bd = -Infinity, e = -1, ed = -Infinity; for (let i = 0; i < nV; i++) { const q = V.pos[i * 3] * D[0] + V.pos[i * 3 + 1] * D[1] + V.pos[i * 3 + 2] * D[2]; if (stiff(i) >= bends * 0.8) { if (q > bd) { bd = q; b = i; } } else if (q > ed) { ed = q; e = i; } } if (b >= 0) pick.add(b); if (e >= 0 && ed > bd) give.add(e); }
   const capV = [...new Set(B.cap)], st = Math.max(1, Math.floor(capV.length / 24)); for (let i = 0; i < capV.length; i += st) pick.add(capV[i]);
