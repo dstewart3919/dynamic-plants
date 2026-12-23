@@ -2,7 +2,7 @@
 // and rigid corals/sponges (_WIND = 0). Same instancing path as flowers/grass.
 import * as THREE from 'three';
 import { busy, debounce, toast, slug } from '../dom.js';
-import { windify, setWindHeight, setLook, windState, applyWind } from '../shading.js';
+import { windify, setWindHeight, setLook, windState, applyWind, glowify, tipGlow } from '../shading.js';
 import { setAsset } from '../view.js';
 import { perVariant } from '../geometry.js';
 import { tuftCardsLod } from '../bake.js';
@@ -15,6 +15,7 @@ import { scatter } from '../../core/flower.js';
 const aquaP = { species: 'Giant kelp', ...structuredClone(AQUATIC_PRESETS['Giant kelp']) };
 const aquaMat = windify(new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.6 }), 1, false, true);
 aquaMat.name = 'underwater';
+glowify(aquaMat, { value: 1 }); // v20 bioluminescence (geom.extra.glow, exported as _GLOW)
 // panel params -> asset (sets the global look)
 function buildUnderwater(src) {
   setLook({ trans: 0.8 });
@@ -22,7 +23,7 @@ function buildUnderwater(src) {
   const V = makeAquaticVariants(P, K), inst = scatter(P, K);
   const per = perVariant(inst, V.length);
   const paint = (g) => (P.anime ? paintAnime(g, animeOpts(P)) : g);
-  const parts = (lod) => V.map((v, k) => ({ name: `v${k}`, geom: paint(buildAquatic(P, v, lod)), materials: aquaMat, role: 'flower', uvMode: 'none', instances: per[k], variant: { kind: P.kind, ...v, height: +v.height.toFixed(3) } }));
+  const parts = (lod) => V.map((v, k) => ({ name: `v${k}`, geom: tipGlow(paint(buildAquatic(P, v, lod)), P.glow ?? 0, P.glowFrom ?? 0.5), materials: aquaMat, role: 'flower', uvMode: 'none', instances: per[k], variant: { kind: P.kind, ...v, height: +v.height.toFixed(3) } }));
   const lod0 = parts(0), H = Math.max(...lod0.map((p) => p.geom.height));
   setWindHeight(aquaMat, H);
   return {
@@ -51,6 +52,8 @@ function panelUnderwater(B) {
   if (aquaP.bladders !== undefined) S.check('Gas bladders', aquaP, 'bladders', re);
   if (aquaP.flower !== undefined) S.check('Flower', aquaP, 'flower', re);
   const Co = B.section('Colour');
+  aquaP.glow ??= 0; aquaP.glowFrom ??= 0.5;
+  Co.slider('Bioluminescence', aquaP, 'glow', 0, 3, 0.05, re); if (aquaP.glow > 0) Co.slider('Glow starts at (height share)', aquaP, 'glowFrom', 0, 0.95, 0.01, re);
   Co.slider('Hue', aquaP.color, 'h', 0, 360, 1, re); Co.slider('Lightness', aquaP.color, 'l', 0.05, 0.9, 0.01, re);
   if (aquaP.tipColor) Co.slider('Tip / accent hue', aquaP.tipColor, 'h', 0, 360, 1, re);
   Co.slider('Hue jitter°', aquaP, 'hueJitter', 0, 60, 1, re);

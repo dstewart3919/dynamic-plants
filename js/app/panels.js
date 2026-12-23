@@ -2,7 +2,7 @@
 import { $, builder } from './dom.js';
 import { state } from './state.js';
 import { windU, windState, applyWind } from './shading.js';
-import { touch, setUnderwaterLook } from './viewport.js';
+import { touch, setUnderwaterLook, sunState, placeSun } from './viewport.js';
 import { setOcean } from './ocean.js';
 import { showAsset, frameAsset } from './view.js';
 import { spriteOpt } from './bake.js';
@@ -46,6 +46,8 @@ export function animeSection(B, P, re) {
   if (P.anime) { A.slider('Shadow hue shift°', P, 'animeShadowShift', 0, 90, 1, re); A.slider('Light hue shift°', P, 'animeLightShift', -30, 60, 1, re); A.slider('Saturation', P, 'animeSat', 0.5, 2, 0.01, re); A.note('Repaints the baked colours (COLOR_0) from a fixed key light into two crisp bands — cool, deeper shadow and warm light — with pale highlights on top, so any engine shader shows it.'); }
 }
 export function windSection(B) {
+  const L = B.section('Sun', false); // v28, shared like the wind: low and behind the plant shows light through the leaves
+  L.slider('Sun height°', sunState, 'height', 5, 85, 1, () => placeSun()); L.slider('Sun direction°', sunState, 'turn', 0, 360, 1, () => placeSun());
   const W = B.section('Wind', false), w = windState;
   W.check('Animate preview', windState, 'animate', applyWind);
   W.slider('Strength', w, 'v', 0, 3, 0.05, applyWind);

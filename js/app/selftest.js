@@ -57,6 +57,7 @@ export async function selfTest({ tabs = Object.keys(TABS), presets = null, lods 
   await busy('Self-test…', async () => {
     for (const id of tabs) {
       const tab = TABS[id]; if (!tab?.build) continue;
+      if (tab.ready) { try { await tab.ready(); } catch (e) { rows.push({ tab: id, preset: '(load)', tris: '', ms: 0, issues: `could not load: ${e.message}` }); continue; } } // v20: tabs that load a library
       const names = tab.presets().filter((n) => !presets || presets.includes(n));
       for (const [k, name] of names.entries()) {
         $('#busy').textContent = `Self-test · ${id} ${k + 1}/${names.length} · ${name}`;

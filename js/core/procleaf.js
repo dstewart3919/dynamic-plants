@@ -27,6 +27,28 @@ export const LEAF_SHAPES = {
 };
 
 const superformula = (t, m, n1, n2, n3) => { const a = Math.abs(Math.cos((m * t) / 4)), b = Math.abs(Math.sin((m * t) / 4)); return Math.pow(Math.pow(a, n2) + Math.pow(b, n3), -1 / n1); };
+// right halves of leaves whose shape a formula does not reach; a third number marks a notch and says how far out it
+// moves as `lobeDepth` falls, so one drawing serves deep maples and shallow ivies
+const HALVES = {
+  maple: [[0, 0.1], [0.1, 0.045], [0.3, 0.05], [0.42, 0.02], [0.52, 0.1], [0.7, 0.13], [0.58, 0.2], [0.44, 0.25, 0.66], [0.66, 0.29], [0.9, 0.36], [0.85, 0.43], [1, 0.58], [0.8, 0.555], [0.72, 0.62], [0.56, 0.56], [0.23, 0.47, 0.62], [0.27, 0.62], [0.47, 0.72], [0.31, 0.765], [0.24, 0.87], [0.12, 0.885], [0, 1]],
+  oak: [[0, 0], [0.16, 0.015], [0.3, 0.07], [0.44, 0.13], [0.5, 0.18], [0.42, 0.22], [0.26, 0.245, 0.6], [0.44, 0.28], [0.68, 0.34], [0.76, 0.4], [0.64, 0.445], [0.33, 0.465, 0.8], [0.6, 0.505], [0.93, 0.575], [1, 0.645], [0.84, 0.685], [0.42, 0.69, 0.85], [0.6, 0.735], [0.76, 0.8], [0.72, 0.86], [0.52, 0.875], [0.32, 0.87, 0.6], [0.36, 0.93], [0.26, 0.98], [0, 1]],
+  ivy: [[0, 0.12], [0.14, 0.03], [0.36, 0], [0.62, 0.06], [0.8, 0.17], [0.72, 0.26], [0.62, 0.31, 0.76], [0.8, 0.4], [1, 0.52], [0.74, 0.57], [0.48, 0.6, 0.62], [0.36, 0.76], [0.18, 0.9], [0, 1]],
+};
+/** a heart-shaped blade slit from the margin in toward the midrib; the strips between the slits end round */
+function slitHalf(S) {
+  const n = Math.max(2, Math.round(S.cuts ?? 5)), dp = Math.min(0.88, S.lobeDepth || 0.55), lo = 0.2, hi = 0.86, out = [];
+  // the heart itself: half-width (0…1) at f, and where the margin starts behind the stalk
+  const w = (f) => Math.pow(Math.sin(Math.PI * Math.pow(Math.min(1, Math.max(0, f)), 0.62)), 0.72) * (1 - 0.12 * f);
+  out.push([0, 0.13], [0.1, 0.05], [0.28, 0], [0.52, 0.015], [0.74, 0.07]);
+  const step = (hi - lo) / n;
+  for (let k = 0; k <= n; k++) {
+    const a = k ? lo + step * (k - 1) + step * 0.6 : 0.12, b = k < n ? lo + step * k + step * 0.4 : 0.93; // this strip's stretch of margin
+    for (const u of [0, 0.3, 0.7, 1]) { const f = a + (b - a) * u, end = (k && u === 0) || (k < n && u === 1); out.push([Math.min(1, w(f)) * (end ? 0.94 : 1), f]); }
+    if (k < n) { const f = lo + step * (k + 0.5), W = Math.min(1, w(f)), x = W * (1 - dp * (0.78 + 0.22 * Math.sin(k * 2.3 + 1))), y = f - (W - x) * S.aspect * 0.5 * 0.5, g = step * 0.13; out.push([x + 0.05, y - g], [x, y], [x + 0.05, y + g]); } // slits run back toward the stalk, along the veins
+  }
+  out.push([0.1, 0.965], [0, 1]);
+  return out;
+}
 const cache = new Map();
 export function procLeaf(spec = LEAF_SHAPES.ovate, seed = 1) {
   const key = JSON.stringify(spec) + '|' + seed;
@@ -68,6 +90,9 @@ export function procLeaf(spec = LEAF_SHAPES.ovate, seed = 1) {
       return [q[0] + (q[0] / n) * amt, q[1] + ((q[1] + 0.5) / n) * amt, q[2], q[3]];
     });
   }
+  // v25 real cut leaves. Each is drawn as its right half, base to tip, [x, f, sinus?] with x in half-widths and f along the blade.
+  const half = HALVES[S.form] ? HALVES[S.form].map(([x, f, sinus]) => (sinus ? [x + (sinus - x) * (1 - Math.min(1, S.lobeDepth || 0.6)) * 0.7, f] : [x, f])) : S.form === 'monstera' ? slitHalf(S) : null;
+  if (half) { const hw = S.aspect * 0.5, R = half.map(([x, f]) => [x * hw, -f, 0, 0]); pts = [...R, ...R.slice(1, -1).reverse().filter((q) => q[0] > 1e-6).map(([x, y]) => [-x, y, 0, 0])]; }
   const outline = pts.map((q) => [q[0], q[1]]);
   // veins: space colonisation inside the outline
   const inside = (x, y) => { let c = false; for (let i = 0, j = outline.length - 1; i < outline.length; j = i++) { const [xi, yi] = outline[i], [xj, yj] = outline[j]; if (((yi > y) !== (yj > y)) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c; } return c; };

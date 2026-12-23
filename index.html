@@ -24,8 +24,8 @@
   header { display: flex; align-items: center; gap: 14px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
   header h1 { margin: 0; font: 600 13px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--accent); white-space: nowrap; }
   header h1 span { color: var(--dim); font-weight: 400; }
-  #tabs { display: flex; gap: 2px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 2px; }
-  #tabs button { background: none; border: 0; color: var(--dim); font: 500 12px var(--sans); padding: 6px 11px; border-radius: 6px; cursor: pointer; }
+  #tabs { display: flex; flex-wrap: wrap; min-width: 0; gap: 2px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 2px; }
+  #tabs button { background: none; border: 0; color: var(--dim); font: 500 12px var(--sans); padding: 5px 9px; border-radius: 6px; cursor: pointer; }
   #tabs button.on { background: var(--panel2); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
   header .spacer { flex: 1; }
   main { display: grid; grid-template-columns: 1fr 360px; min-height: 0; }
@@ -78,6 +78,9 @@
   .thumbs canvas { background: repeating-conic-gradient(#2a2f36 0 25%, #1e2228 0 50%) 0 0 / 12px 12px; border-radius: 4px; border: 1px solid var(--line); }
   .thumbs figcaption { font: 10px var(--mono); color: var(--dim); }
   #stats { white-space: pre-line; }
+  #perf { position: absolute; right: 10px; top: 44px; font: 11px/1.5 var(--mono); color: var(--text); background: rgba(15,17,20,.85); border: 1px solid var(--line); padding: 8px 10px; border-radius: 6px; max-width: 280px; white-space: pre-line; }
+  #perf button { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 5px; font: 11px var(--mono); padding: 4px 7px; margin: 6px 4px 0 0; cursor: pointer; }
+  #perfNote { color: var(--accent2); }
   .views { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 8px; }
   .view { border: 1px dashed var(--line); border-radius: 6px; padding: 5px; text-align: center; background: var(--bg); }
   .view.has { border-style: solid; }
@@ -110,6 +113,14 @@
     <button data-tab="flowers">Flowers</button>
     <button data-tab="grass">Grass</button>
     <button data-tab="underwater">Underwater</button>
+    <button data-tab="alien">Alien</button>
+    <button data-tab="ferns">Ferns</button>
+    <button data-tab="mushrooms">Mushrooms</button>
+    <button data-tab="moss">Moss</button>
+    <button data-tab="crops">Crops</button>
+    <button data-tab="tropical">Tropical</button>
+    <button data-tab="climbers">Climbers</button>
+    <button data-tab="leaves">Leaves</button>
   </nav>
   <div class="spacer"></div>
   <button class="btn primary" id="btnExport" style="margin:0">Export</button>
@@ -124,6 +135,7 @@
       <button id="btnLods">LODs</button>
       <button id="btnBrowse" title="All presets of this tab as thumbnails">▦ Presets</button>
       <button id="btnAutoLod" title="Switch LODs by distance with a dithered cross-fade (zoom out to see it)">Auto LOD</button>
+      <button id="btnSpeed" title="Frame rate, draw calls, stress test">Speed</button>
       <div id="lodBtns"></div>
     </div>
     <div id="busy" hidden>Working…</div>

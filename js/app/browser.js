@@ -2,7 +2,7 @@
 // the background (build the preset with tab.build, draw its LOD0 into a small render target) and are kept for the
 // session; click one to pick that preset. Closing restores the panel's own asset.
 import * as THREE from 'three';
-import { $, el } from './dom.js';
+import { $, el, toast } from './dom.js';
 import { state } from './state.js';
 import { TABS, renderPanel } from './panels.js';
 import { renderer, scene } from './viewport.js';
@@ -27,7 +27,7 @@ function thumbOf(a) {
   const cam = new THREE.PerspectiveCamera(35, 1, r / 50, r * 20); cam.position.copy(c).add(new THREE.Vector3(0.75, 0.35, 1).normalize().multiplyScalar(r / Math.sin((35 * Math.PI) / 360) * 1.02)); cam.lookAt(c);
   const rt = new THREE.WebGLRenderTarget(PX, PX); rt.texture.colorSpace = THREE.SRGBColorSpace;
   const buf = new Uint8Array(PX * PX * 4), prevWind = windU.uWind.value, prevClear = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha();
-  windU.uWind.value = 0; const prevOcean = windU.uOcean.value; windU.uOcean.value = 0; // no caustics / haze in baked images windU.uLodKeep.value.set(0, 2);
+  windU.uWind.value = 0; const prevOcean = windU.uOcean.value; windU.uOcean.value = 0; /* no caustics / haze in baked images */ windU.uLodKeep.value.set(0, 2);
   try { renderer.setRenderTarget(rt); renderer.setClearColor(0x1b1f26, 1); renderer.clear(); renderer.render(tmp, cam); renderer.readRenderTargetPixels(rt, 0, 0, PX, PX, buf); }
   finally { renderer.setRenderTarget(null); renderer.setClearColor(prevClear, prevAlpha); windU.uWind.value = prevWind; windU.uOcean.value = prevOcean; rt.dispose(); made.forEach((m) => m.geometry.dispose()); }
   const cv = document.createElement('canvas'); cv.width = cv.height = PX; const g = cv.getContext('2d'), im = g.createImageData(PX, PX);
@@ -37,6 +37,7 @@ function thumbOf(a) {
 }
 function pick(name) {
   closeBrowser(false);
+  if (TABS[state.tab]?.pick) return TABS[state.tab].pick(name); // v20: tabs whose presets are not a select option
   const sel = [...document.querySelectorAll('#panel select')].find((s) => [...s.options].some((o) => o.value === name));
   if (sel) { sel.value = name; sel.dispatchEvent(new Event('change')); }
 }
@@ -47,6 +48,7 @@ export function closeBrowser(restore = true) {
 }
 export async function openBrowser() {
   closeBrowser(); const my = ++run, tab = TABS[state.tab]; if (!tab) return;
+  if (tab.ready) { try { await tab.ready(); } catch (e) { return toast(`Could not load: ${e.message}`, true); } }
   const names = tab.presets(), grid = el('div', { class: 'bgrid' });
   const box = el('div', { id: 'browser' }, [el('div', { class: 'bhead' }, [el('b', {}, `${state.tab[0].toUpperCase() + state.tab.slice(1)} — ${names.length} presets`), el('span', { class: 'note', id: 'bprog' }, ''), el('button', { class: 'btn', onclick: () => closeBrowser() }, 'Close')]), grid]);
   document.body.append(el('div', { class: 'scrim', id: 'browserScrim', onclick: () => closeBrowser() }), box);

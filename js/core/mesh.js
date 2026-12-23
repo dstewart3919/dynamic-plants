@@ -41,8 +41,8 @@ export function fillZeroNormals(N, I) {
 }
 
 export class MeshB {
-  constructor() { this.pos = []; this.col = []; this.wind = []; this.idx = []; }
-  v(p, c, r, g, ph) { this.pos.push(p[0], p[1], p[2]); this.col.push(c[0], c[1], c[2]); this.wind.push(r, g, ph, 0); return this.pos.length / 3 - 1; }
+  constructor() { this.pos = []; this.col = []; this.wind = []; this.idx = []; this.lc = []; }
+  v(p, c, r, g, ph, along, across) { if (along !== undefined) this.lc.push(this.pos.length / 3, along, across); this.pos.push(p[0], p[1], p[2]); this.col.push(c[0], c[1], c[2]); this.wind.push(r, g, ph, 0); return this.pos.length / 3 - 1; }
   grid(rows, cols, at) { // at(i, j) -> vertex index; emits quads (both windings handled by DoubleSide)
     for (let i = 0; i < rows - 1; i++) for (let j = 0; j < cols - 1; j++) {
       const a = at(i, j), b = at(i, j + 1), c = at(i + 1, j), d = at(i + 1, j + 1);
@@ -64,7 +64,8 @@ export class MeshB {
       const l = Math.hypot(N[i * 3], N[i * 3 + 1], N[i * 3 + 2]) || 1; N[i * 3] /= l; N[i * 3 + 1] /= l; N[i * 3 + 2] /= l;
       const h = Math.max(0, P[i * 3 + 1]) / H; W[i * 4 + 3] = Math.min(1, h * h);
     }
-    return { position: P, normal: N, color: new Float32Array(this.col), wind: W, index: I, height: H };
+    const lc = new Float32Array((P.length / 3) * 2).fill(-1); for (let i = 0; i < this.lc.length; i += 3) { lc[this.lc[i] * 2] = this.lc[i + 1]; lc[this.lc[i] * 2 + 1] = this.lc[i + 2]; } // v28 where on its leaf a vertex sits
+    return { position: P, normal: N, color: new Float32Array(this.col), wind: W, index: I, height: H, ...(this.lc.length ? { extra: { leafc: [lc, 2] } } : {}) };
   }
 }
 
