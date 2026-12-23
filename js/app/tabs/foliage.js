@@ -38,7 +38,7 @@ const FOL_UI = {
 };
 // ui: the user's current panel-only settings, kept across preset switches
 // collar / deadwood / roots / leafFill: the generator's own defaults, so their sliders show what is built
-const folParams = (tab, name, ui = {}) => ({ preset: name, trunkScale: 1, branchScale: 1, rootSplits: 0.6, weldLimbs: true, collar: 0.7, deadwood: 0, roots: 0, leafFill: 0, sag: 0.4, leafWear: 0.5, ...FOL_UI[tab], ...ui, ...structuredClone(TREE_PRESETS[name]) });
+const folParams = (tab, name, ui = {}) => ({ preset: name, trunkAge: tab === 'trees' ? 0.35 : 0, trunkScale: 1, branchScale: 1, rootSplits: 0.6, weldLimbs: true, collar: 0.7, deadwood: 0, roots: 0, leafFill: 0, sag: 0.4, leafWear: 0.5, ...FOL_UI[tab], ...ui, ...structuredClone(TREE_PRESETS[name]) });
 const FOL = { trees: folParams('trees', 'Broadleaf (oak)'), bushes: folParams('bushes', 'Rounded shrub') };
 let treeP = FOL.trees;
 const folKind = () => (state.tab === 'bushes' ? 'bush' : 'tree');
@@ -590,6 +590,7 @@ function panelFoliage(B) {
   if (treeP.prop === 'stump') W.slider('Cut height (m)', treeP, 'cutHeight', 0.1, 2, 0.01, re);
   if (treeP.prop === 'log') W.slider('Log length (m)', treeP, 'logLength', 0.5, 12, 0.05, re);
   if ((treeP.roots ?? 0) > 0) W.slider('Root splits', treeP, 'rootSplits', 0, 2, 0.01, re);
+  W.slider('Trunk age (smooth sapling → gnarled veteran)', treeP, 'trunkAge', 0, 1, 0.01, re);
   W.slider('Limb collars', treeP, 'collar', 0, 1.5, 0.01, re); if (treeP.mode !== 'whorl') W.slider('Limbs sag under their weight', treeP, 'sag', 0, 1.5, 0.01, re);
   W.slider('Dead branches (broken stubs)', treeP, 'deadwood', 0, 0.8, 0.01, re);
   W.slider('Surface roots', treeP, 'roots', 0, 14, 1, re);

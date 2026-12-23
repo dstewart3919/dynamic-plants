@@ -20,7 +20,7 @@ export function bakeImpostor(parts, { views = 4, px = 512 } = {}) {
   const cam = new THREE.OrthographicCamera(-S / 2, S / 2, S / 2, -S / 2, 0.01, S * 6), buf = new Uint8Array(PX * PX * 4);
   const sheet = () => { const k = document.createElement('canvas'); k.width = W; k.height = PX; return k; }, atlas = sheet(), nAtlas = sheet(), img = atlas.getContext('2d').createImageData(W, PX), nImg = nAtlas.getContext('2d').createImageData(W, PX);
   const prevWind = windU.uWind.value, prevClear = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha(), prevOcean = windU.uOcean.value;
-  windU.uWind.value = 0; windU.uOcean.value = 0; windU.uLodKeep.value.set(0, 2); windU.uLeafCover.value = windU.uCloseUp.value = 0; renderer.setClearColor(0x000000, 0);
+  windU.uWind.value = windU.uStrip.value = 0; windU.uOcean.value = 0; windU.uLodKeep.value.set(0, 2); windU.uLeafCover.value = windU.uCloseUp.value = 0; renderer.setClearColor(0x000000, 0);
   try {
     for (const [mode, D] of [[1, img.data], [2, nImg.data]]) {
       const rt = new THREE.WebGLRenderTarget(PX, PX); if (mode === 1) rt.texture.colorSpace = THREE.SRGBColorSpace;
@@ -88,7 +88,7 @@ export function bakeOctaImpostor(parts, { grid = 8, px = 256 } = {}) {
   const atlas = document.createElement('canvas'); atlas.width = atlas.height = W;
   const g2 = atlas.getContext('2d'), img = g2.createImageData(W, W), buf = new Uint8Array(px * px * 4);
   const prevWind = windU.uWind.value, prevClear = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha();
-  windU.uWind.value = 0; const prevOcean = windU.uOcean.value; windU.uOcean.value = 0; /* no caustics / haze in baked images */ windU.uLodKeep.value.set(0, 2); for (const m of meshes || []) for (const q of [].concat(m.material)) if (q) q.uniformsNeedUpdate = true; renderer.setClearColor(0x000000, 0);
+  windU.uWind.value = windU.uStrip.value = 0; const prevOcean = windU.uOcean.value; windU.uOcean.value = 0; /* no caustics / haze in baked images */ windU.uLodKeep.value.set(0, 2); for (const m of meshes || []) for (const q of [].concat(m.material)) if (q) q.uniformsNeedUpdate = true; renderer.setClearColor(0x000000, 0);
   try {
     for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
       const d = hemiDecode((i + 0.5) / N, (j + 0.5) / N);
@@ -163,7 +163,7 @@ export function bakeSprite(a) {
   const dl = new THREE.DirectionalLight(0xfff2dd, 1.2); dl.position.set(1.5, 4, 4); tmp.add(dl);
   tmp.environment = scene.environment;
   const prevWind = windU.uWind.value, prevClear = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha();
-  windU.uWind.value = 0; const prevOcean = windU.uOcean.value; windU.uOcean.value = 0; /* no caustics / haze in baked images */ windU.uLodKeep.value.set(0, 2); for (const p of a.lods[0]) for (const q of [].concat(p.materials)) if (q) q.uniformsNeedUpdate = true; renderer.setClearColor(0x000000, 0);
+  windU.uWind.value = windU.uStrip.value = 0; const prevOcean = windU.uOcean.value; windU.uOcean.value = 0; /* no caustics / haze in baked images */ windU.uLodKeep.value.set(0, 2); for (const p of a.lods[0]) for (const q of [].concat(p.materials)) if (q) q.uniformsNeedUpdate = true; renderer.setClearColor(0x000000, 0);
   const shots = [];
   try {
     for (const g of groups) {

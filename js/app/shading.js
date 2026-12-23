@@ -24,6 +24,7 @@ export const windU = {
   uOcean: { value: 0 }, uUnder: { value: 0 }, uWaterY: { value: 3 }, uOL: { value: new THREE.Vector4(500, 68, 9.4, 128) }, uCausP: { value: new THREE.Vector4(0.01, 3, 6, 0.85) },
   uSunRefr: { value: new THREE.Vector3(0, 1, 0) }, uSigmaT: { value: new THREE.Vector3(0.3, 0.056, 0.043) }, uUwCol: { value: new THREE.Vector3(0.05, 0.4, 0.65) }, uCausK: { value: 1 },
   uOG1: { value: null }, uOG2: { value: null }, uHess1: { value: null }, uHess2: { value: null },
+  uStrip: { value: 0 }, // share of leaf cards a storm has torn off (v35)
   uWet: { value: 0 }, // rain-wet surfaces (v31)
   uPomEdge: { value: 0.7 }, // parallax fades below this cosine between surface and eye (v29)
   uBake: { value: 0 }, // while photographing far-away images (v28): 1 = own colour, 2 = surface direction
@@ -308,6 +309,7 @@ export function farMaterial(mat) {
 // the crush has got in lodF.y: thin limbs and leaves that sink into the ground are laid flat on it and pushed outward
 const CRUSH = `
 #ifndef WIND_FAR
+  if (uStrip > 0.0 && uBody > 2.5 && uBody < 3.5 && fract(wind.b * 91.7) < uStrip) transformed = vec3(0.0); // all four corners to one point: nothing is drawn
   if (uWet > 0.0 && uBody > 1.5) transformed.y -= uWet * wind.g * uAmp * 0.022;
   if (wind.a < 0.0 && lodF.y > 0.0) { vec4 wP = modelMatrix * vec4(transformed, 1.0); float give = -wind.a, soft = 0.12 * give + 0.01, y0 = wP.y;
     if (y0 < soft) { float on = lodF.y * smoothstep(0.02, 0.5, give), q = y0 > -soft ? (y0 + soft) * (y0 + soft) / (4.0 * soft) : 0.0, lay = 0.015 + 0.13 * give * exp(min(y0, 0.0) * 1.4);
@@ -320,7 +322,7 @@ export function windify(mat, amp = 1, depth = false, foliage = false) {
   mat.userData.windBody = mat.userData.windBody || { value: 0 };
   mat.userData.windPivot = mat.userData.windPivot || { value: 0 };
   mat.onBeforeCompile = (sh) => {
-    sh.vertexShader = 'attribute vec2 lodF;\nuniform float uWet;\n' + sh.vertexShader;
+    sh.vertexShader = 'attribute vec2 lodF;\nuniform float uWet, uStrip;\n' + sh.vertexShader;
     if (!depth) sh.vertexShader = 'varying vec2 vLodF;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vLodF = lodF;'); // v30 per-tree fade in a forest (0, 0 = whole)
     Object.assign(sh.uniforms, windU); sh.uniforms.uAmp = mat.userData.windAmp; sh.uniforms.uBody = mat.userData.windBody; sh.uniforms.uPivot = mat.userData.windPivot;
     sh.vertexShader = 'attribute vec4 wind;\nattribute vec4 pivA;\nattribute vec4 pivB;\n' + WIND_UNIFORMS + WIND_FUNCS + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + WIND_GLSL(depth).replace(/wind\.a/g, 'max(wind.a, 0.0)') + CRUSH);

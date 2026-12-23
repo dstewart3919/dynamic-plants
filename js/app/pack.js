@@ -6,6 +6,7 @@ import { $, el, busy, toast, slug } from './dom.js';
 import { TABS } from './panels.js';
 import { ensureLods, LOD_SCREEN } from './view.js';
 import { toGeometry, trisOf } from './geometry.js';
+import { joinGeoms } from './combine.js';
 import { WIND_ENCODING } from '../core/tree.js';
 
 export const packOpt = { pick: new Set(['trees|Broadleaf (oak)', 'trees|Conifer', 'trees|European beech', 'bushes|Hazel']), cell: 512, name: 'forest_pack' };
@@ -15,13 +16,21 @@ export async function buildPack(picks, name, cell, exportMaterial, say = () => {
   const sheet = [], barks = new Map(), species = [], used = new Set(); let before = 0; const px = (t) => (t?.image ? t.image.width * t.image.height : 0);
   const sheetMat = new THREE.MeshStandardMaterial({ vertexColors: true, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.8, normalScale: new THREE.Vector2(0.7, 0.7) }); sheetMat.name = 'leaves_shared'; const plain = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75 }); plain.name = 'plain_shared';
   const slot = (m) => { let i = sheet.findIndex((s) => s.map === m.map.image); if (i < 0) { i = sheet.length; sheet.push({ map: m.map.image, normal: m.normalMap?.image, trans: m.userData.leafMaps?.translucency, leaf: m.name === 'leaf' }); } return i; };
+  // v35: from LOD2 on a tree is one mesh on the shared sheet. Its bark points at a small patch of that bark's average colour (patch 0 is white, for fruit)
+  const dabs = canvasOf(256), dg = dabs.getContext('2d'), dabOf = new Map(); dg.fillStyle = '#fff'; dg.fillRect(0, 0, 256, 256); const dabUv = (k) => [((k % 4) + 0.5) / 4, 1 - (Math.floor(k / 4) + 0.5) / 4];
+  const dab = (m) => { const id = m.map.image; if (!dabOf.has(id) && dabOf.size < 15) { const k = dabOf.size + 1, h = canvasOf(16), hg = h.getContext('2d'); hg.imageSmoothingQuality = 'high'; hg.drawImage(id, 0, 0, 16, 16); const d = hg.getImageData(0, 0, 16, 16).data, a = [0, 0, 0]; for (let i = 0; i < d.length; i += 4) for (let c = 0; c < 3; c++) a[c] += d[i + c] / 256; dg.fillStyle = `rgb(${a.map(Math.round).join(',')})`; dg.fillRect((k % 4) * 64, Math.floor(k / 4) * 64, 64, 64); dabOf.set(id, k); } return dabOf.get(id) ?? 0; };
   const root = new THREE.Group(); root.name = name; const late = [];
   for (const key of picks) {
     const [tab, preset] = key.split('|'); say(preset); await new Promise((r) => setTimeout(r)); const a = TABS[tab].build(preset); ensureLods(a); let n = a.name, k = 2; while (used.has(n)) n = `${a.name}_${k++}`; used.add(n);
     const mats = new Set(a.lods.flat().flatMap((p) => [].concat(p.materials))); for (const m of mats) { await m.userData?.pom?.ready; before += px(m.map) + px(m.normalMap); }
     const G = new THREE.Group(); G.name = n; root.add(G); const names = new Set();
     a.lods.forEach((L, i) => { const g = new THREE.Group(); g.name = `${n}_LOD${i}`; G.add(g);
-      for (const p of L) {
+      const wood = L.find((p) => p.name === 'bark'), leaf = L.find((p) => p.name === 'leaves'), fruit = L.filter((p) => p.name === 'fruit'); let rest = L;
+      if (i >= 2 && wood && leaf && [].concat(wood.materials)[0].map && leaf.materials.map && (wood.geom.colorSize || 3) === 3) {
+        const list = [wood, leaf, ...fruit], J = joinGeoms(list.map((p) => ({ g: p.geom, kind: 0 }))); delete J.extra.bage; const geo = toGeometry(J, { full: true }), n0 = wood.geom.position.length / 3, n1 = n0 + leaf.geom.position.length / 3, k = dab([].concat(wood.materials)[0]);
+        if (!sheet.some((q) => q.map === dabs)) sheet.push({ map: dabs }); late.push([geo, slot(leaf.materials), (v) => (v < n0 ? k : v >= n1 ? 0 : -1)]); names.add(sheetMat.name); const mesh = new THREE.Mesh(geo, sheetMat); mesh.name = `${n}_tree_LOD${i}`; g.add(mesh); rest = L.filter((p) => !list.includes(p));
+      }
+      for (const p of rest) {
         const m = [].concat(p.materials)[0], extra = Object.fromEntries(Object.entries(p.geom.extra || {}).filter(([q]) => q.startsWith('piv'))), geo = toGeometry({ ...p.geom, extra }, { full: true }); let out;
         if (m.map && m.alphaTest > 0 && m.map.wrapS !== THREE.RepeatWrapping) { late.push([geo, slot(m)]); out = sheetMat; }
         else if (!m.map) { geo.deleteAttribute('uv'); out = plain; }
@@ -43,11 +52,11 @@ export async function buildPack(picks, name, cell, exportMaterial, say = () => {
     let t = 255, n = A[255]; while (t > 24 && n / (S * S) < want) n += A[--t]; if (t < 115) { const g = 118 / t; for (let i = 3; i < im.data.length; i += 4) im.data[i] = Math.min(255, im.data[i] * g); X.map.putImageData(im, q.x * cell, q.y * cell); }
   }
   const tex = (c, srgb) => { const t = new THREE.CanvasTexture(c); if (srgb) t.colorSpace = THREE.SRGBColorSpace; return t; }; sheetMat.map = tex(C.map, true); sheetMat.normalMap = tex(C.normal);
-  const f = (x, e) => Math.max(e, Math.min(1 - e, x)); for (const [geo, i] of late) { const q = sheet[i], e = 0.5 / (q.span * cell), A = geo.attributes.uv, u = new Float32Array(A.count * 2); for (let v = 0; v < A.count; v++) { u[v * 2] = (q.x + q.span * f(A.getX(v), e)) / N; u[v * 2 + 1] = 1 - (q.y + q.span * (1 - f(A.getY(v), e))) / rows; } geo.setAttribute('uv', new THREE.BufferAttribute(u, 2)); }
+  const f = (x, e) => Math.max(e, Math.min(1 - e, x)); for (const [geo, i, patchOf] of late) { const A = geo.attributes.uv, u = new Float32Array(A.count * 2), dq = sheet.find((q) => q.map === dabs); for (let v = 0; v < A.count; v++) { const k = patchOf ? patchOf(v) : -1, q = k < 0 ? sheet[i] : dq, e = 0.5 / (q.span * cell), [x, y] = k < 0 ? [A.getX(v), A.getY(v)] : dabUv(k); u[v * 2] = (q.x + q.span * f(x, e)) / N; u[v * 2 + 1] = 1 - (q.y + q.span * (1 - f(y, e))) / rows; } geo.setAttribute('uv', new THREE.BufferAttribute(u, 2)); }
   for (const g of root.children) g.traverse((o) => { if (o.isMesh) o.material = exportMaterial(o.material); });
   const all = [sheetMat, plain, ...barks.values()].filter((m) => species.some((s) => s.materials.includes(m.name))), after = all.reduce((s, m) => s + px(m.map) + px(m.normalMap), 0), mb = (n) => +((n * 4 * 4) / 3 / 1048576).toFixed(1);
   const png = async (c) => new Uint8Array(await (await new Promise((r) => c.toBlob(r, 'image/png'))).arrayBuffer());
-  return { scene: root, files: [{ name: `textures/${name}_leaves_translucency.png`, data: await png(C.trans) }], json: { generator: 'DynamicPlants species pack', units: 'metres', up: '+Y', species, materials: all.map((m) => m.name), sheet: { size: [W, rows * cell], cell, pictures: sheet.length }, textureMemoryMB: { separately: mb(before), shared: mb(after), note: 'uncompressed, with mipmaps' }, lodScreenHeights: LOD_SCREEN, wind: WIND_ENCODING, note: 'Every species stands at the origin: hide or move the nodes. leaves_shared holds all leaves and all far-away pictures; merge or instance freely across species that share a material. Wind data (_WIND, _PIVA, _PIVB) works with wind_vertex.glsl from any single export.' } };
+  return { scene: root, files: [{ name: `textures/${name}_leaves_translucency.png`, data: await png(C.trans) }], json: { generator: 'DynamicPlants species pack', units: 'metres', up: '+Y', species, materials: all.map((m) => m.name), sheet: { size: [W, rows * cell], cell, pictures: sheet.length }, textureMemoryMB: { separately: mb(before), shared: mb(after), note: 'uncompressed, with mipmaps' }, lodScreenHeights: LOD_SCREEN, wind: WIND_ENCODING, note: 'Every species stands at the origin: hide or move the nodes. From LOD2 on each tree is one mesh on leaves_shared (one draw call). leaves_shared holds all leaves and all far-away pictures; merge or instance freely across species that share a material. Wind data (_WIND, _PIVA, _PIVB) works with wind_vertex.glsl from any single export.' } };
 }
 export function openPack(save) {
   $('#packDlg')?.remove(); const box = el('div', { class: 'dlg', id: 'packDlg' }), shut = () => { box.remove(); scrim.remove(); }, scrim = el('div', { class: 'scrim', onclick: shut }), count = el('span', {}), go = el('button', { class: 'btn primary', onclick: async () => { const L = [...packOpt.pick]; if (!L.length) return; shut(); await busy('Building the pack…', () => save(L)); } }, 'Download pack (.zip)');

@@ -2,6 +2,7 @@
 // Wind data is baked per vertex as vec4 (see WIND_ENCODING).
 import { FRUIT_OF } from './fruit.js';
 import { sagLimbs } from './sag.js';
+import { agedTrunk, ageGirth, TRUNK_AGE } from './trunkage.js';
 import { makeRng, shuffle, v3, Buf } from './rng.js';
 import { growIvy, ivyLeafQuads } from './ivy.js';
 import { growWeberPenn, WP_DEF } from './weberpenn.js';
@@ -502,7 +503,7 @@ export function meshTree(nodes, p, lod = 0) {
   // (hollows, dead wood) and the trunk's rings, kept for the ivy to climb on
   const drng = makeRng(p.seed * 5 + 3), removed = new Uint8Array(nodes.length), dead = new Uint8Array(nodes.length);
   const darkRanges = [], darkV = [];
-  let trunkRings = null;
+  let trunkRings = null; const tAge = p.trunkAge ?? 0; // v35
   const markSub = (n0) => { const st = [n0]; while (st.length) { const n = st.pop(); removed[n] = 1; for (const c of nodes[n].children) st.push(c); } };
   const rootR = r[0];
   const info = new Array(nodes.length); // {g, phase, level}
@@ -603,7 +604,7 @@ export function meshTree(nodes, p, lod = 0) {
         if (ch.level === 1 && tf.limbFrac) rr = Math.max(rr, tf.limbFrac * pr * Math.pow(1 - t, 1.3)); // limbs start as a share of the trunk
         rr = Math.min(rr, 0.8 * pr);
       }
-      if (!(ch.parentNode >= 0 && i === 0)) rr *= (ch.level === 0 || trunk) ? (p.trunkScale ?? 1) : Math.max(p.twigRadius / Math.max(1e-5, rr), (p.branchScale ?? 1) * (ch.level === 1 ? Math.sqrt(p.trunkScale ?? 1) : 1)); // v19 thickness controls (main limbs follow the trunk part-way)
+      if (!(ch.parentNode >= 0 && i === 0)) rr *= (ch.level === 0 || trunk) ? (p.trunkScale ?? 1) * (tAge > 0 && !tf ? ageGirth(tAge) : 1) : Math.max(p.twigRadius / Math.max(1e-5, rr), (p.branchScale ?? 1) * (ch.level === 1 ? Math.sqrt(p.trunkScale ?? 1) : 1)); // v19 thickness controls (main limbs follow the trunk part-way)
       if (!(ch.parentNode >= 0 && i === 0)) finalR[id] = rr; // the joint node belongs to the parent chain
       pts.push(nodes[id].pos);
       rad.push(rr);
@@ -661,6 +662,12 @@ export function meshTree(nodes, p, lod = 0) {
       }
       pts = P2; rad = R2; attr = A2;
     }
+    const aged = tAge > 0 && ch.level === 0 && !trunk && !p.flatCut && lod < 3;
+    if (aged) { // rings enough to show the ribs and swellings, up to where the crown closes round the stem
+      const step = Math.max(0.08, H / (32 + 20 * tAge)) * ([1, 1.8, 3.2][lod] ?? 3), P2 = [], R2 = [], A2 = [];
+      for (let i = 0; i < pts.length; i++) { P2.push(pts[i]); R2.push(rad[i]); A2.push(attr[i]); if (i === pts.length - 1 || pts[i][1] > H * 0.62) continue; const m = Math.floor(v3.dist(pts[i], pts[i + 1]) / step); for (let q = 1; q < m; q++) { const t = q / m; P2.push(v3.lerp(pts[i], pts[i + 1], t)); R2.push(rad[i] + (rad[i + 1] - rad[i]) * t); A2.push(attr[i]); } }
+      pts = P2; rad = R2; attr = A2;
+    }
     const dedupe = (o) => { const keepI = [0]; for (let i = 1; i < o.pts.length; i++) if (v3.dist(o.pts[i], o.pts[keepI[keepI.length - 1]]) > 1e-4) keepI.push(i); if (keepI.length < o.pts.length) { o.pts = keepI.map((i) => o.pts[i]); o.rad = keepI.map((i) => o.rad[i]); o.attr = keepI.map((i) => o.attr[i]); } return o; }; // no zero-length pieces (bad normals)
     ({ pts, rad, attr } = dedupe({ pts, rad, attr }));
     if (pts.length < 2) continue;
@@ -668,9 +675,10 @@ export function meshTree(nodes, p, lod = 0) {
     const baseSegs = p.radialSegs || 10;
     let segs = Math.max(3, Math.round(baseSegs * segMul * Math.pow(0.66, Math.min(ch.level, 4)) * Math.max(0.6, Math.min(1.15, Math.sqrt(rad[0] / Math.max(1e-4, rootR)) * 1.6))));
     if (trunk) segs = Math.max(segs, Math.round(tf.segs * 0.8 * segMul)); // the bark's relief is in the texture; the shape needs fewer sides than v16 gave it
+    if (aged) segs = Math.max(segs, Math.round((9 + 6 * Math.sqrt(tAge) + 5 * tAge * tAge) * segMul));
     const uRep = Math.max(1, Math.round((2 * Math.PI * rad[0] * (trunk ? tf.mean : 1)) / texWorld * 2));
     woodBy[Math.min(4, ch.level)] += 2 * segs * (pts.length - 1); woodSeg[Math.min(11, segs)] += 2 * segs * (pts.length - 1);
-    prep[ci] = { pts, rad, attr, segs, uRep, trunk, isDead, wb: wb && wb.pts.length > 1 ? wb : null };
+    prep[ci] = { pts, rad, attr, segs, uRep, trunk, aged, isDead, wb: wb && wb.pts.length > 1 ? wb : null };
   }
   // ----- pass 2: mesh parent-first; each parent gets a socket per joined limb, each joined limb its strip -----
   const kidsOf = chains.map(() => []), socks = new Map();
@@ -692,10 +700,14 @@ export function meshTree(nodes, p, lod = 0) {
       const pa = sock.foot[0].wd; // the parent's wind data where this limb stands on it
       attr = attr.map((a, i) => [pa[0] + (a[0] - pa[0]) * Math.min(1, i / 3), a[1], pa[0] > 0 ? pa[2] : a[2]]);
     }
-    const shapeY = trunk ? (y, a) => tf.shape(y, a) : null;
+    let old = null; if (pr.aged || (trunk && tAge > TRUNK_AGE && ch.level === 0)) { // v35 where its limbs leave, in the tube's own frame
+      const F = tubeFrames(pts), limbs = []; for (let k = 0; k < chains.length; k++) { const q = chains[k]; if (!prep[k] || q.parentNode < 0 || nodeChain[q.parentNode] !== ci) continue; const at = nodes[q.parentNode].pos, d = v3.norm(v3.sub(nodes[q.nodes[Math.min(1, q.nodes.length - 1)]].pos, at)); let b = 0, bd = Infinity; for (let i = 0; i < pts.length; i++) { const e = v3.dist(pts[i], at); if (e < bd) { bd = e; b = i; } } const s = Math.min(0.8, prep[k].rad[Math.min(1, prep[k].rad.length - 1)] / Math.max(1e-4, rad[b])); if (s > 0.12) limbs.push({ y: at[1], a: Math.atan2(v3.dot(d, F.B[b]), v3.dot(d, F.N[b])), s }); }
+      old = agedTrunk(trunk ? tAge - TRUNK_AGE : tAge, p.seed, H, limbs);
+    }
+    const shapeY = trunk ? (old ? (y, a) => tf.shape(y, a) * old(y, a) : (y, a) => tf.shape(y, a)) : old;
     const before = bark.idx.n, v0 = bark.vcount;
     fillElem(bark, 0);
-    tubeMesh(bark, pts, rad, segs, (i) => attr[i], uRep, texWorld, trunk ? (i, a) => tf.shape(pts[i][1], a) : null, sock ? sock.uvT : null);
+    tubeMesh(bark, pts, rad, segs, (i) => attr[i], uRep, texWorld, shapeY ? (i, a) => shapeY(pts[i][1], a) : null, sock ? sock.uvT : null);
     fillElem(bark, ci);
     if (weldOn && kidsOf[ci].length) {
       const rec = { pts, rad, shape: shapeY, S: arcLen(pts), F: tubeFrames(pts), segs, row: segs + 1, v0, idx0: before, n: pts.length, uRep, uvT: sock ? sock.uvT : null };
@@ -716,6 +728,7 @@ export function meshTree(nodes, p, lod = 0) {
     }
     skeleton.push({ level: ch.level, elem: ci, pts: pts.map((q) => q.slice()), rad: rad.map((x) => x * (trunk ? tf.mean : 1)), trunk: !!trunk, dead: isDead });
     if (isDead) darkRanges.push([v0, bark.vcount]);
+    if (old) for (let i = 0; i < pts.length; i++) { const K = Array.from({ length: segs + 1 }, (_, j) => old(pts[i][1], (j / segs) * Math.PI * 2)), mean = K.reduce((x, y) => x + y, 0) / K.length; K.forEach((k, j) => { const c = Math.min(0.6, (mean - k) * 1.9); if (c > 0.03) darkV.push(v0 + i * (segs + 1) + j, c); }); } // light does not reach into the furrows
     if (trunk && tf.cavity) for (let i = 0; i < pts.length; i++) for (let j = 0; j <= segs; j++) { const c = tf.cavity(pts[i][1], (j / segs) * Math.PI * 2); if (c > 0.02) darkV.push(v0 + i * (segs + 1) + j, c); }
     if (ch.level === 0 && !trunkRings) trunkRings = { v0, segs, pts: pts.slice(), rad: rad.slice() };
     if (p.flatCut && (ch.level === 0 || trunk || nodes[ch.nodes[ch.nodes.length - 1]].cut)) cuts.push({ v0, segs, n: pts.length, ends: ch.level === 0 && p.flatCut === 'both' ? [0, pts.length - 1] : [pts.length - 1] });
@@ -792,7 +805,7 @@ export function meshTree(nodes, p, lod = 0) {
       const perN = n.leafN ?? per;
       for (let k = 0; k < perN; k++) {
         if (rng() > p.leafDensity * densMul * (terminal ? 1.6 : 1)) continue;
-        const s = p.leafSize * rng.range(0.75, 1.25) * sizeMul, w = s * aspect;
+        const s = p.leafSize * rng.range(0.75, 1.25) * sizeMul * (n.leafK ?? 1), w = s * aspect;
         const side = v3.rot(basePerp, t, i * GOLD + (k * Math.PI * 2) / perN + rng.signed() * 0.3);
         let up = v3.norm(v3.add(v3.add(v3.mul(t, Math.cos(leafAng)), v3.mul(side, Math.sin(leafAng))), [rng.signed() * 0.15, -(p.leafDroop || 0) + rng.signed() * 0.1, rng.signed() * 0.15]));
         if (p.cardOut) up = v3.norm(v3.lerp(up, v3.norm(v3.add(out, [0, 0.35, 0])), p.cardOut)); // branch cards: spread over the crown surface, pointing out
@@ -904,7 +917,7 @@ export function meshTree(nodes, p, lod = 0) {
   barkOut.dark = { ranges: darkRanges, verts: darkV };
   const leafOut = finish(leaves, H);
   leafOut.cardStride = p.leafHang ? 4 : stride; if (strandOf.length) leafOut.strandOf = strandOf;
-  const age = barkAge(barkOut, skeleton, pivots, tf);
+  const age = barkAge(barkOut, skeleton, pivots, tf); if (tAge > 0 && tAge < TRUNK_AGE) { const add = 0.9 * (1 - tAge / TRUNK_AGE); for (let i = 0; i < age.length; i++) age[i] = Math.max(age[i], add); } // a sapling's trunk still wears its smooth young bark
   bakeColors(barkOut, leafOut, leafVar, p, H, aoSamples, age, jointsAt);
   const fill = (p.leafHang ? 0 : p.leafFill ?? 0) * (lod === 0 ? 1 : lod === 1 ? 0.5 : 0);
   const leavesF = fill > 0 ? Object.assign(interpolateLeaves(leafOut, fill, p.seed), { cardStride: stride }) : leafOut;
@@ -1250,3 +1263,6 @@ for (const [n, p] of Object.entries(TREE_PRESETS)) { const f = !BUSH_PRESETS.inc
 for (const [n, size, cards, leaves, twigs] of [['Balsam fir (W&P)', 1.05, 1250, 74, 9], ['Douglas fir (W&P)', 1.35, 1250, 74, 9], ['European larch (W&P)', 0.95, 1150, 64, 8], ['Small pine (W&P)', 0.85, 900, 64, 8]]) Object.assign(TREE_PRESETS[n], { branch: { on: true, leaves, twigs }, crossedCards: false, leafCards: cards, leafSize: size, leafAspect: 0.9, cardOut: 0.3 });
 for (const n of ['Balsam fir (W&P)', 'Douglas fir (W&P)', 'European larch (W&P)', 'Small pine (W&P)']) TREE_PRESETS[n].fruit.count = 22;
 TREE_PRESETS['Bamboo (W&P)'].sag = 0.2;
+// v35 pointed crowns: boughs shorten evenly to the leader, and the cards up there shrink with them
+for (const [n, wp] of [['Douglas fir (W&P)', { length: [1, 0.17, 0.4, 0] }], ['European larch (W&P)', { length: [1, 0.3, 0.3, 0] }], ['Small pine (W&P)', { length: [1, 0.4, 0, 0] }], ['Balsam fir (W&P)', {}]]) Object.assign(TREE_PRESETS[n].wp, { shape: 9 }, wp);
+

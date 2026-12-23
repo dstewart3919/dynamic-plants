@@ -50,5 +50,5 @@ if (TABS[startTab]) state.tab = startTab;
 if (!location.hash.startsWith('#p=')) renderPanel(); else openPlant(location.hash, loadTab).then((ok) => { if (!ok) renderPanel(); });
 const selfTest = async (o) => { await loadAll(); return (await import('./app/selftest.js')).selfTest(o); };
 window.__foundry = { get ocean() { return TABS.underwater.oceanOpt; }, state, scene, camera, controls, tabs: TABS, exportAsset: async () => (await exporter()).exportAsset(), frame, selfTest, loadAll };
-{ const wait = () => (state.asset ? setTimeout(loadAll, 700) : setTimeout(wait, 200)); wait(); }
+{ const wait = () => (state.asset ? setTimeout(() => loadAll().then(() => import('./app/warm.js')).then((m) => m.warm()).catch(() => {}), 700) : setTimeout(wait, 200)); wait(); }
 if (new URLSearchParams(location.search).has('selftest')) setTimeout(() => selfTest(), 500);

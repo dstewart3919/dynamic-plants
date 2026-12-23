@@ -12,7 +12,7 @@ import { makeBody, sliceBody, splitBody, bodyMass, stiffness, chopPlan, chopBody
 import { v3, makeRng } from '../core/rng.js';
 import { blastFx, leafFall, clearFx } from './blastfx.js';
 
-export const destructOpt = { fade: 5, snap: true, variant: 1, rounds: 1, variants: 3 };
+export const destructOpt = { storm: true, fade: 5, snap: true, variant: 1, rounds: 1, variants: 3 };
 const D = { ready: null, root: null, on: false, slicing: false, clusters: [], src: null, rng: null, ignore: new Set(), id: 0, still: 0 };
 window.__destruct = D;
 // ---- solid wood: rings round the pith, darker heart, pale sapwood, a rim of inner bark; the same field cut any way
@@ -48,20 +48,20 @@ export function sourceOf(a) {
   return { a, bark: bark.materials, wood: woodMaterial(a.info?.params?.barkStyle), foliage: fol.map((p) => ({ geom: p.geom, mat: p.materials, strandOf: p.geom.strandOf, clump: p.role !== 'cards' })), pivots: a.pivots, make() { return makeBody({ wood: bark.geom, foliage: this.foliage, skeleton: a.skeleton, pivots: a.pivots }); } };
 }
 const giveOf = (r, t) => { const k = Math.max(0, Math.min(1, (t - r) / (t * 0.5))); return k * k * (3 - 2 * k); };
-export function pieceGeoms(B, src, live = true) { // plain arrays: wood, inner wood, foliage per material
-  const { of: stiff, bends } = stiffness(B), { V } = B, sub = (L, extra) => { const m = new Map(), ids = [], idx = new Uint32Array(L.length); L.forEach((v, i) => { let k = m.get(v); if (k === undefined) { m.set(v, k = ids.length); ids.push(v); } idx[i] = k; }); const t = (A, z) => { const o = new Float32Array(ids.length * z); ids.forEach((v, i) => { for (let c = 0; c < z; c++) o[i * z + c] = A[v * z + c]; }); return o; }; return { position: t(V.pos, 3), normal: t(V.nrm, 3), uv: t(V.uv, 2), color: t(V.col, 3), wind: (() => { const w = new Float32Array(ids.length * 4); if (live) ids.forEach((v, i) => { w[i * 4 + 3] = -giveOf(stiff(v), bends); }); return w; })(), index: idx, extra: extra(t) }; };
+export function pieceGeoms(B, src, live = true, stands = false) { // plain arrays: wood, inner wood, foliage per material
+  const { of: stiff, bends } = stiffness(B), { V } = B, sub = (L, extra) => { const m = new Map(), ids = [], idx = new Uint32Array(L.length); L.forEach((v, i) => { let k = m.get(v); if (k === undefined) { m.set(v, k = ids.length); ids.push(v); } idx[i] = k; }); const t = (A, z) => { const o = new Float32Array(ids.length * z); ids.forEach((v, i) => { for (let c = 0; c < z; c++) o[i * z + c] = A[v * z + c]; }); return o; }; return { position: t(V.pos, 3), normal: t(V.nrm, 3), uv: t(V.uv, 2), color: t(V.col, 3), wind: (() => { const w = new Float32Array(ids.length * 4); if (stands) ids.forEach((v, i) => { for (let c = 0; c < 4; c++) w[i * 4 + c] = V.sway[v * 12 + c]; }); else if (live) ids.forEach((v, i) => { w[i * 4 + 3] = -giveOf(stiff(v), bends); }); return w; })(), index: idx, extra: { ...extra(t), ...(stands && src.pivots ? { pivA: [piv(ids, 4), 4], pivB: [piv(ids, 8), 4] } : {}) } }; }, piv = (ids, o) => { const A = new Float32Array(ids.length * 4); ids.forEach((v, i) => { for (let c = 0; c < 4; c++) A[i * 4 + c] = V.sway[v * 12 + o + c]; }); return A; };
   const out = { bark: B.bark.length ? sub(B.bark, (t) => ({ bage: [t(V.age, 1), 1] })) : null, core: B.cap.length ? sub(B.cap, (t) => ({ core: [t(V.core, 4), 4] })) : null, foliage: [] };
   src.foliage.forEach((f, fi) => {
     const G = B.groups.filter((g) => g.part === fi); if (!G.length) return; const g = f.geom, m = new Int32Array(g.position.length / 3).fill(-1); let n = 0; const ids = []; for (const q of G) for (const v of q.verts) { m[v] = n++; ids.push(v); }
     const idx = []; for (let t = 0; t < g.index.length; t += 3) if (m[g.index[t]] >= 0) idx.push(m[g.index[t]], m[g.index[t + 1]], m[g.index[t + 2]]);
-    const t = (A, z) => { const o = new Float32Array(n * z); ids.forEach((v, i) => { for (let c = 0; c < z; c++) o[i * z + c] = A[v * z + c]; }); return o; }, w = t(g.wind, 4); for (let i = 0; i < n; i++) { w[i * 4 + 1] = 0; w[i * 4 + 3] = live ? -1 : 0; } // leaves still flutter; nothing else sways
-    out.foliage.push({ geom: { position: t(g.position, 3), normal: t(g.normal, 3), ...(g.uv ? { uv: t(g.uv, 2) } : {}), color: t(g.color, 3), wind: w, index: new Uint32Array(idx) }, mat: f.mat });
+    const t = (A, z) => { const o = new Float32Array(n * z); ids.forEach((v, i) => { for (let c = 0; c < z; c++) o[i * z + c] = A[v * z + c]; }); return o; }, w = t(g.wind, 4); if (!stands) for (let i = 0; i < n; i++) { w[i * 4 + 1] = 0; w[i * 4 + 3] = live ? -1 : 0; } // leaves still flutter; nothing else sways
+    out.foliage.push({ geom: { position: t(g.position, 3), normal: t(g.normal, 3), ...(g.uv ? { uv: t(g.uv, 2) } : {}), color: t(g.color, 3), wind: w, index: new Uint32Array(idx), ...(stands && g.extra?.pivA ? { extra: { pivA: [t(g.extra.pivA[0], 4), 4], pivB: [t(g.extra.pivB[0], 4), 4] } } : {}) }, mat: f.mat });
   });
   return out;
 }
 const tmpM = new THREE.Matrix4(), one = new THREE.Vector3(1, 1, 1);
 function makePiece(B, fixed, geoms = null, mass = null) {
-  const P = { B, fixed, ...(mass || bodyMass(B)), mesh: new THREE.Group() }, keep = P.keep = new THREE.InstancedBufferAttribute(new Float32Array(2), 2) /* one value for the whole piece: how far it has dissolved */, g = geoms || pieceGeoms(B, D.src), add = (geom, mat) => { const m = new THREE.Mesh(toGeometry(geom), mat); m.geometry.setAttribute('lodF', keep); m.castShadow = m.receiveShadow = true; m.customDepthMaterial = [].concat(mat)[0]?.userData?.depthMat; m.frustumCulled = false; P.mesh.add(m); };
+  const P = { B, fixed, ...(mass || bodyMass(B)), mesh: new THREE.Group() }, keep = P.keep = new THREE.InstancedBufferAttribute(new Float32Array(2), 2) /* one value for the whole piece: how far it has dissolved */, g = geoms || pieceGeoms(B, D.src, true, fixed), add = (geom, mat) => { const m = new THREE.Mesh(toGeometry(geom), mat); m.geometry.setAttribute('lodF', keep); m.castShadow = m.receiveShadow = true; m.customDepthMaterial = [].concat(mat)[0]?.userData?.depthMat; m.frustumCulled = false; P.mesh.add(m); };
   if (g.bark) add(g.bark, D.src.bark); if (g.core) add(g.core, D.src.wood); P.soft = P.give.slice(0, 14);
   for (const f of g.foliage) { add(f.geom, f.mat); const A = f.geom.position; for (const d of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1], [0.7, 0, 0.7], [-0.7, 0, 0.7], [0.7, 0, -0.7], [-0.7, 0, -0.7]]) { let b = 0, bd = -Infinity; for (let i = 0; i < A.length; i += 3) { const q = A[i] * d[0] + A[i + 1] * d[1] + A[i + 2] * d[2]; if (q > bd) { bd = q; b = i; } } P.soft.push([A[b], A[b + 1], A[b + 2]]); } }
   P.caps = [...B.caps].sort((a, b) => b.r * b.r * v3.dist(b.a, b.b) - a.r * a.r * v3.dist(a.a, a.b)).slice(0, 7); return P;
@@ -113,15 +113,15 @@ function cutCluster(C, n, d, accept, push = true, rough = null) {
 const later = () => new Promise((r) => setTimeout(r, 12));
 export async function prepare() {
   const a = state.asset; if (D.on || D.ready?.a === a || !canCut(a)) return; const job = D.ready = { a, src: sourceOf(a) }, alive = () => D.ready === job && !D.on; await later(); if (!alive()) return;
-  const B = job.src.make(); await later(); if (!alive()) return; job.geoms = pieceGeoms(B, job.src); await later(); if (!alive()) return; job.mass = bodyMass(B); job.B = B; await later(); if (!alive()) return;
+  const B = job.src.make(); await later(); if (!alive()) return; job.geoms = pieceGeoms(B, job.src, true, true); await later(); if (!alive()) return; job.mass = bodyMass(B); job.B = B; await later(); if (!alive()) return;
   const m = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3)), job.src.wood); m.geometry.setAttribute('normal', m.geometry.attributes.position); m.geometry.setAttribute('core', new THREE.BufferAttribute(new Float32Array(12), 4)); m.geometry.setAttribute('wind', m.geometry.attributes.core); m.receiveShadow = true; m.frustumCulled = false; scene.add(m); setTimeout(() => { scene.remove(m); m.geometry.dispose(); }, 120); // one empty triangle: the inner-wood shader is built now
 }
 function begin(quiet) {
   if (D.on) return true; if (!canCut()) { toast(state.asset?.grove ? 'Turn the grove off first: slicing works on one tree.' : 'Slicing works on trees and bushes with wood.', true); return false; }
-  const got = !quiet && D.ready?.a === state.asset && D.ready.B ? D.ready : null; D.ready = null; D.on = true; D.src = got ? got.src : sourceOf(state.asset); D.rng = makeRng((Math.random() * 1e9) | 0); D.time = 0; D.root = new THREE.Group(); D.root.name = 'destruct'; scene.add(D.root); windU.uLodKeep.value.set(0, 2); D.ignore.clear(); D.clusters = []; setCrown(null);
+  const got = !quiet && D.ready?.a === state.asset && D.ready.B ? D.ready : null; D.ready = null; D.on = true; D.src = got ? got.src : sourceOf(state.asset); D.rng = makeRng((Math.random() * 1e9) | 0); D.time = 0; D.root = new THREE.Group(); D.root.name = 'destruct'; scene.add(D.root); windU.uLodKeep.value.set(0, 2); D.ignore.clear(); D.clusters = []; D.gone = new Set(); setCrown(null);
   if (!quiet) cluster([got ? makePiece(got.B, true, got.geoms, got.mass) : makePiece(D.src.make(), true)], []); assetRoot.visible = false; return true;
 }
-export function resetTree() { clearFx(); if (!D.on) return; D.on = false; for (const C of D.clusters) for (const p of C.pieces) freeGeom(p); scene.remove(D.root); D.clusters = []; assetRoot.visible = true; const c = D.src?.a?.crown; if (c && D.src.a === state.asset) setCrown(c.centre, c.radii, c.k); D.src = null; shadowsNow(); if (D.slicing || D.blast) prepare(); }
+export function resetTree() { clearFx(); Object.assign(ST, { in: 2.5, stripped: 0, n: 0 }); if (!D.on) return; D.on = false; for (const C of D.clusters) for (const p of C.pieces) freeGeom(p); scene.remove(D.root); D.clusters = []; assetRoot.visible = true; const c = D.src?.a?.crown; if (c && D.src.a === state.asset) setCrown(c.centre, c.radii, c.k); D.src = null; shadowsNow(); if (D.slicing || D.blast) prepare(); }
 showHooks.push(() => { if (D.on) resetTree(); if (D.ready && D.ready.a !== state.asset) D.ready = null; if (D.slicing || D.blast) setTimeout(prepare, 60); });
 // ---- the baked set: cut ahead of time (seeded), broken at random when it lands
 const baked = new WeakMap();
@@ -169,9 +169,30 @@ function step(h) {
   for (const C of live) { C.pos.addScaledVector(C.v, h); const w = C.w.length(); if (w > 12) C.w.multiplyScalar(12 / w); if (w > 1e-6) { dq.setFromAxisAngle(T1.copy(C.w).multiplyScalar(1 / w), Math.min(w, 12) * h); C.q.premultiply(dq).normalize(); } C.sleep = C.v.lengthSq() < 0.012 && C.w.lengthSq() < 0.02 && D.time - C.born > 0.6 ? C.sleep + 1 : 0; if (C.sleep >= 40) { C.v.set(0, 0, 0); C.w.set(0, 0, 0); } place(C); }
   if (destructOpt.snap) for (const [C, k] of hard) if (D.clusters.includes(C) && D.time - C.born > 0.12) { if (C.bonds.length) shatter(C, k.dv, k.at); else if (D.rng() < 0.5) snapLimb(C, k.dv, k.at); }
 }
+// ---- storms (v35): over strength 1.8 the wind tears off limbs, long thin ones first, and strips leaves; the rest sways on
+const S0 = 1.8, ST = { in: 3, stripped: 0, n: 0, of: null };
+const downwind = () => windU.uDir.value.clone().setY(0).normalize();
+export function snapInWind() { // one limb; → true if something broke
+  if (!begin()) return false; const F = D.clusters.filter((c) => c.fixed); if (!F.length) return false; const sk = D.src.a.skeleton || [], v = windU.uWind.value, cand = [];
+  for (const s of sk) { const r = s.rad[0], L = s.pts.reduce((a, p, i) => (i ? a + v3.dist(p, s.pts[i - 1]) : 0), 0); if (r < 0.007 || L < 0.35 || D.gone.has(s.elem)) continue; const slim = L / r; if (s.level === 0) { if (v > 2.6 && slim > 55 && ST.n > 5) cand.push([s, 0.02 * slim]); } else cand.push([s, (slim / 40) ** 1.6 * (s.dead ? 4 : 1) * Math.min(1, r / 0.02) * (s.level === 1 ? 0.8 : 1)]); }
+  for (let tries = 0; tries < 6 && cand.length; tries++) {
+    let x = D.rng() * cand.reduce((a, c) => a + c[1], 0), k = 0; while (k < cand.length - 1 && (x -= cand[k][1]) > 0) k++; const s = cand.splice(k, 1)[0][0]; D.gone.add(s.elem); const t = s.level === 0 ? 0.25 + 0.3 * D.rng() : 0.06 + 0.24 * D.rng(), i = Math.max(1, Math.min(s.pts.length - 2, Math.round(t * (s.pts.length - 1)))); if (s.pts.length < 3) continue;
+    const dir = v3.norm(v3.add(v3.norm(v3.sub(s.pts[i + 1], s.pts[i])), [D.rng() * 0.5 - 0.25, D.rng() * 0.5 - 0.25, D.rng() * 0.5 - 0.25])), p = s.pts[i], before = new Set(D.clusters);
+    for (const C of F) { const w = toWorld(C, p), n = new THREE.Vector3(...dir); if (!cutCluster(C, n, n.dot(w), (l) => l.elems?.has(s.elem) && l.w.distanceTo(w) < Math.max(l.r, s.rad[i]) * 1.8 + 0.02, false, { rng: D.rng }).length) continue;
+      const wd = downwind(); for (const o of D.clusters) if (!before.has(o) && !o.fixed) { o.v.addScaledVector(wd, (0.8 + D.rng()) * v).add(new THREE.Vector3(0, 0.6 * D.rng(), 0)); o.w.addScaledVector(new THREE.Vector3(wd.z, 0, -wd.x), 0.6 + 1.2 * D.rng()); } ST.n++; return true; }
+  }
+  return false;
+}
+function storm(dt) {
+  const a = state.asset, v = windU.uWind.value; if (ST.of !== a) Object.assign(ST, { of: a, in: 2.5, stripped: 0, n: 0 }); const blow = v - S0, can = destructOpt.storm && blow > 0 && canCut(a) && !D.slicing && !D.blast;
+  if (can) { const ever = ['needle', 'holly', 'small', 'sage'].includes(a.info?.params?.leafStyle) ? 0.35 : 1; ST.stripped = Math.min(0.7, ST.stripped + dt * 0.02 * blow * ever); if (!D.on) prepare(); if ((ST.in -= dt * (0.6 + 0.8 * D.gust())) <= 0) { ST.in = (1.5 / blow) * (0.5 + Math.random()); if (ST.n < 60 && D.clusters.length < 90) snapInWind(); } }
+  windU.uStrip.value = ST.stripped;
+  if (D.on && v > 0.3) { const wd = downwind(), g = D.gust(); for (const C of D.clusters) if (!C.fixed && C.sleep < 40 && C.pos.y > 0.35 && C.v.dot(wd) < v * 3) C.v.addScaledVector(wd, dt * 1.6 * v * g * Math.min(1, (4 / C.mass) ** 0.5)); } // falling pieces are carried along
+}
+D.gust = () => 0.6 + 0.5 * Math.sin(D.t0 = performance.now() / 1300) + 0.3 * Math.sin(D.t0 * 2.7);
 let bendWas = null; frameHooks.push((dt) => {
   // the tree stands still while it can be cut, so the blade meets what you see
-  if (D.on || D.slicing) { bendWas ??= windState.bend; windU.uBend.value = Math.max(0, windU.uBend.value - dt * 3); } else if (bendWas !== null) { windU.uBend.value = Math.min(bendWas, windU.uBend.value + dt * 2); if (windU.uBend.value >= bendWas) bendWas = null; }
+  storm(dt); if (D.slicing || D.blast) { bendWas ??= windState.bend; windU.uBend.value = Math.max(0, windU.uBend.value - dt * 3); } else if (bendWas !== null) { windU.uBend.value = Math.min(bendWas, windU.uBend.value + dt * 2); if (windU.uBend.value >= bendWas) bendWas = null; }
   if (!D.on) return; fadeWreck(dt); if (D.clusters.some((C) => !C.fixed && C.sleep < 40)) { const n = Math.max(1, Math.min(4, Math.ceil(dt / 0.009))); for (let i = 0; i < n; i++) step(Math.min(dt, 0.036) / n); shadowsNow(); }
 });
 // v33: loose pieces that have come to rest dissolve, so a long session does not fill up with wreckage; the stump stays
@@ -193,7 +214,7 @@ function fadeWreck(dt) {
     remove(C); for (const p of C.pieces) freeGeom(p); for (const o of D.clusters) if (!o.fixed && o.pos.distanceTo(C.pos) < o.rad + C.rad) o.sleep = 0; // whatever lay on it settles again
   }
 }
-export const wreck = fadeWreck;
+export const wreck = fadeWreck; export { storm as stormStep };
 export const simulate = (sec) => { for (let t = 0; t < sec; t += 1 / 110) step(1 / 110); }; // for the tests
 /** Slice along a line on the screen (NDC). Cuts every cross-section the line crosses. */
 export function sliceScreen(x0, y0, x1, y1) {
@@ -265,6 +286,6 @@ canvas.addEventListener('pointerup', (e) => { if (!start) return; const p = at(e
 canvas.addEventListener('pointercancel', () => { start = null; line?.remove(); line = null; });
 export function destructSection(B) {
   const S = B.section('Destruction', false); S.buttons(['✂ Slice mode', () => toggleSlice()], ['🪓 Fell it (pre-cut)', () => busy('Cutting…', fell)], ['↺ Put it back', resetTree]); S.buttons(['💥 Small blast', () => toggleBlast('small')], ['💥 Large blast', () => toggleBlast('large')]);
-  S.check('Limbs snap and pieces break on hard landings', destructOpt, 'snap', () => {}); S.slider('Loose pieces dissolve after (s, 0 = they stay)', destructOpt, 'fade', 0, 30, 1, () => {}); S.slider('Pre-cut: sets to choose from at random', destructOpt, 'variants', 1, 6, 1, () => {}); S.slider('Pre-cut: finer pieces ×', destructOpt, 'rounds', 0.5, 3, 0.1, () => {});
+  S.check('Limbs snap and pieces break on hard landings', destructOpt, 'snap', () => {}); S.check('Strong wind snaps limbs and strips leaves (Wind strength over 1.8)', destructOpt, 'storm', () => {}); S.slider('Loose pieces dissolve after (s, 0 = they stay)', destructOpt, 'fade', 0, 30, 1, () => {}); S.slider('Pre-cut: sets to choose from at random', destructOpt, 'variants', 1, 6, 1, () => {}); S.slider('Pre-cut: finer pieces ×', destructOpt, 'rounds', 0.5, 3, 0.1, () => {});
   S.note('<b>Slice mode</b> turns orbit off: draw a line and everything it crosses is really cut, as often as you like, showing the wood inside. <b>Blast</b>: tap the tree and everything in the radius is cut to bits and thrown outward; tap again for another. <b>Fell it</b> uses pieces cut ahead of time (cheap in a game); which set you get and where it breaks when it lands is random. Export has "Chop sets" for the pre-cut version.');
 }

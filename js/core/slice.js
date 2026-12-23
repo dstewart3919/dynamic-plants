@@ -20,7 +20,8 @@ function nearest(P, list) {
  * skeleton: [{ elem, level, pts, rad }], pivots: [{ pivot, parent, level }] (both optional: palms have none)
  */
 export function makeBody({ wood, foliage = [], skeleton = null, pivots = null }) {
-  const n = wood.position.length / 3, P = wood.position, V = { pos: Array.from(P), nrm: Array.from(wood.normal), uv: Array.from(wood.uv), col: Array.from(wood.color), age: wood.extra?.bage ? Array.from(wood.extra.bage[0]) : new Array(n).fill(0), elem: wood.elem ? Array.from(wood.elem, (e) => e | 0) : new Array(n).fill(0), core: new Array(n * 4).fill(0), weld: [], rad: new Array(n).fill(0.05) };
+  const n = wood.position.length / 3, P = wood.position, V = { pos: Array.from(P), nrm: Array.from(wood.normal), uv: Array.from(wood.uv), col: Array.from(wood.color), age: wood.extra?.bage ? Array.from(wood.extra.bage[0]) : new Array(n).fill(0), elem: wood.elem ? Array.from(wood.elem, (e) => e | 0) : new Array(n).fill(0), core: new Array(n * 4).fill(0), weld: [], rad: new Array(n).fill(0.05), sway: new Array(n * 12).fill(0) };
+  { const X = wood.extra, w = wood.wind; for (let i = 0; i < n; i++) { for (let c = 0; c < 4; c++) { V.sway[i * 12 + c] = w ? w[i * 4 + c] : 0; V.sway[i * 12 + 4 + c] = X?.pivA ? X.pivA[0][i * 4 + c] : c === 3 ? 1 : 0; V.sway[i * 12 + 8 + c] = X?.pivB ? X.pivB[0][i * 4 + c] : c === 3 ? 1 : 0; } } } // wind weights and limb joints, so what still stands goes on swaying (v35)
   const ids = new Map(); let H = 0; // vertices at the same place are one
   for (let i = 0; i < n; i++) { const k = `${Math.round(P[i * 3] * 2e4)},${Math.round(P[i * 3 + 1] * 2e4)},${Math.round(P[i * 3 + 2] * 2e4)}`; let w = ids.get(k); if (w === undefined) ids.set(k, w = ids.size); V.weld.push(w); H = Math.max(H, P[i * 3 + 1]); }
   const B = { V, bark: Array.from(wood.index), cap: [], welds: ids.size, bonds: [], groups: [], caps: [], skeleton, H };
@@ -81,8 +82,8 @@ export function sliceBody(B, n, d, accept = () => true, rough = null) {
   }
   if (!loops.some((l) => l.ok)) return [];
   // split the triangles of the accepted cross-sections; each side gets its own copy of the cut line
-  const addV = (a, b, side, k) => { const t = S[a] / (S[a] - S[b]), i = V.weld.length, mix = (A, z) => { for (let q = 0; q < z; q++) A.push(A[a * z + q] + (A[b * z + q] - A[a * z + q]) * t); }; mix(V.pos, 3); mix(V.nrm, 3); mix(V.uv, 2); mix(V.col, 3); mix(V.age, 1); mix(V.core, 4); mix(V.rad, 1); V.elem.push(V.elem[a]); V.weld.push(weldOf(k, side)); return i; };
-  const wk = new Map(), weldOf = (k, side) => { const q = k * 2 + side; if (!wk.has(q)) wk.set(q, B.welds++); return wk.get(q); }, vk = new Map(), edge = new Map(), vert = (a, b, side, k) => { const q = `${a},${b},${side}`; if (!vk.has(q)) { const i = addV(a, b, side, k); vk.set(q, i); if (rough) { const e = `${k},${side}`; if (!edge.has(e)) edge.set(e, []); edge.get(e).push(i); } } return vk.get(q); };
+  const addV = (a, b, side, k) => { const t = S[a] / (S[a] - S[b]), i = V.weld.length, mix = (A, z) => { for (let q = 0; q < z; q++) A.push(A[a * z + q] + (A[b * z + q] - A[a * z + q]) * t); }; mix(V.pos, 3); mix(V.nrm, 3); mix(V.uv, 2); mix(V.col, 3); mix(V.age, 1); mix(V.core, 4); mix(V.rad, 1); mix(V.sway, 12); V.elem.push(V.elem[a]); V.weld.push(weldOf(k, side)); return i; };
+  const rimV = new Map(), wk = new Map(), weldOf = (k, side) => { const q = k * 2 + side; if (!wk.has(q)) wk.set(q, B.welds++); return wk.get(q); }, vk = new Map(), edge = new Map(), vert = (a, b, side, k) => { const q = `${a},${b},${side}`; if (!vk.has(q)) { const i = addV(a, b, side, k); vk.set(q, i); if (!rimV.has(k)) rimV.set(k, i); if (rough) { const e = `${k},${side}`; if (!edge.has(e)) edge.set(e, []); edge.get(e).push(i); } } return vk.get(q); };
   const drop = new Map([[B.bark, new Set()], [B.cap, new Set()]]), more = new Map([[B.bark, []], [B.cap, []]]);
   for (const h of hit) {
     if (!loops[loopOf.get(h.k1)]?.ok && h.k1 !== h.k2) continue; if (h.k1 === h.k2 && !loops[loopOf.get(h.k1)]?.ok) continue;
@@ -99,8 +100,8 @@ export function sliceBody(B, n, d, accept = () => true, rough = null) {
     const Q = fan ? [...O, l.c] : O; let ar = 0; for (let t = 0; t < T.length; t += 3) { const p = (i) => (i < l.P2.length ? l.P2[i] : [0, 0]), [a, b, c] = [p(T[t]), p(T[t + 1]), p(T[t + 2])]; ar += ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2; }
     const ccw = ar > 0, cut = { c: l.c, n, r: l.r, elem: l.elem, area: Math.abs(ar), welds: [weldOf(l.K[0], 0), weldOf(l.K[0], 1)], rim: O };
     for (const side of [0, 1]) { // side 1 lies on +n: its face looks along −n
-      const s = side ? -1 : 1, base = V.weld.length; if (rough && T.length / 3 >= 3 && tear(B, l, O, l.K.map((k) => weldOf(k, side)), l.K.map((k) => edge.get(`${k},${side}`) || []), n, s, ccw, rough)) continue;
-      Q.forEach((p, i) => { const e = l.elem, ax = B.axis?.(p, e), off = ax ? v3.sub(p, ax.q) : v3.sub(p, l.c), far = v3.len(off), R = ax && far > ax.r * 1.06 ? far * 1.12 : Math.max(ax?.r || l.r, far); V.pos.push(...p); /* out in a root flare there is no bark edge: keep it wood */ V.nrm.push(n[0] * s, n[1] * s, n[2] * s); V.uv.push(0.5 + v3.dot(off, e1) / (2.1 * Math.max(R, l.r)), 0.5 + v3.dot(off, e2) / (2.1 * Math.max(R, l.r))); V.col.push(1, 1, 1); V.age.push(0); V.elem.push(e); V.rad.push(ax?.r ?? 0.05); V.core.push(...off, R); V.weld.push(i < l.K.length ? weldOf(l.K[i], side) : B.welds++); });
+      const s = side ? -1 : 1, base = V.weld.length; if (rough && T.length / 3 >= 3 && tear(B, l, O, l.K.map((k) => weldOf(k, side)), l.K.map((k) => edge.get(`${k},${side}`) || []), n, s, ccw, rough, rimV.get(l.K[0]))) continue;
+      Q.forEach((p, i) => { const e = l.elem, ax = B.axis?.(p, e), off = ax ? v3.sub(p, ax.q) : v3.sub(p, l.c), far = v3.len(off), R = ax && far > ax.r * 1.06 ? far * 1.12 : Math.max(ax?.r || l.r, far); V.pos.push(...p); /* out in a root flare there is no bark edge: keep it wood */ V.nrm.push(n[0] * s, n[1] * s, n[2] * s); V.uv.push(0.5 + v3.dot(off, e1) / (2.1 * Math.max(R, l.r)), 0.5 + v3.dot(off, e2) / (2.1 * Math.max(R, l.r))); V.col.push(1, 1, 1); V.age.push(0); V.elem.push(e); V.rad.push(ax?.r ?? 0.05); swayAt(V, rimV.get(l.K[i] ?? l.K[0])); V.core.push(...off, R); V.weld.push(i < l.K.length ? weldOf(l.K[i], side) : B.welds++); });
       for (let t = 0; t < T.length; t += 3) { const [a, b, c] = [T[t], T[t + 1], T[t + 2]].map((i) => base + i); if (ccw === (s > 0)) B.cap.push(a, b, c); else B.cap.push(a, c, b); }
     }
     cuts.push(cut);
@@ -110,12 +111,13 @@ export function sliceBody(B, n, d, accept = () => true, rough = null) {
   B.caps = caps; return cuts;
 }
 // one torn face: rings of spikes from the rim to the middle, drawn out along the grain, and loose splinters standing in it
-function tear(B, l, O, welds, edges, n, s, ccw, { rng, rim = 1 }) {
+const swayAt = (V, i) => { for (let c = 0; c < 12; c++) V.sway.push(i === undefined ? (c === 7 || c === 11 ? 1 : 0) : V.sway[i * 12 + c]); }; // a cut face moves with its rim
+function tear(B, l, O, welds, edges, n, s, ccw, { rng, rim = 1 }, like) {
   const { V } = B, c = l.c, r = l.r, N = O.length, ax = B.axis?.(c, l.elem); if (N < 4 || r < 0.004) return false;
   for (let i = 0; i < N; i++) { const a = v3.sub(O[i], c), b = v3.sub(O[(i + 1) % N], c); if (v3.dot(v3.cross(a, b), n) * (ccw ? 1 : -1) < -0.06 * r * r) return false; } // only sections the middle can see all of
   let g = ax ? ax.d : n; if (v3.dot(g, n) * s < 0) g = v3.mul(g, -1); if (Math.abs(v3.dot(g, n)) < 0.45) return false; // lengthwise splits stay as they are: that is how wood splits
   const amp = Math.min(0.32, r * 1.1), R = Math.max(ax?.r || r, r), spike = () => (0.06 + 0.94 * rng() ** 2.6) * amp, off = (p) => (ax ? v3.sub(v3.sub(p, ax.q), v3.mul(g, v3.dot(v3.sub(p, ax.q), g))) : v3.sub(p, c)), e1 = v3.perp(n), e2 = v3.cross(n, e1);
-  const put = (p, o, nr, w) => { V.pos.push(...p); V.nrm.push(...nr); V.uv.push(0.5 + v3.dot(o, e1) / (2.1 * R), 0.5 + v3.dot(o, e2) / (2.1 * R)); V.col.push(1, 1, 1); V.age.push(0); V.elem.push(l.elem); V.rad.push(ax?.r ?? 0.05); { const far = v3.len(o); V.core.push(...o, ax && far > ax.r * 1.06 ? far * 1.12 : Math.max(R, far)); } V.weld.push(w); return V.weld.length - 1; };
+  const put = (p, o, nr, w) => { V.pos.push(...p); V.nrm.push(...nr); V.uv.push(0.5 + v3.dot(o, e1) / (2.1 * R), 0.5 + v3.dot(o, e2) / (2.1 * R)); V.col.push(1, 1, 1); V.age.push(0); V.elem.push(l.elem); V.rad.push(ax?.r ?? 0.05); swayAt(V, like); { const far = v3.len(o); V.core.push(...o, ax && far > ax.r * 1.06 ? far * 1.12 : Math.max(R, far)); } V.weld.push(w); return V.weld.length - 1; };
   const tri = (a, b, d) => { const f = v3.norm(v3.cross(v3.sub(b.p, a.p), v3.sub(d.p, a.p))); B.cap.push(put(a.p, a.o, f, a.w), put(b.p, b.o, f, b.w), put(d.p, d.o, f, d.w)); }, face = (a, b, d) => (ccw === (s > 0) ? tri(a, b, d) : tri(a, d, b));
   const K = r < 0.05 ? 2 : r < 0.25 ? 3 : 4, rings = []; let step = Math.max(1, Math.ceil(N / 26));
   rings.push(O.map((p, i) => { const h = rim * 0.5 * spike(), q = v3.add(p, v3.mul(g, h)); for (const k of edges[i]) for (let z = 0; z < 3; z++) V.pos[k * 3 + z] = q[z]; return { p: q, o: off(p), w: welds[i] }; }));
@@ -131,9 +133,9 @@ function tear(B, l, O, welds, edges, n, s, ccw, { rng, rim = 1 }) {
 /** What still holds together → [bodies] (one entry if nothing came loose) */
 export function splitBody(B) {
   const { V } = B, U = range(B.welds); for (const L of [B.bark, B.cap]) for (let t = 0; t < L.length; t += 3) { join(U, V.weld[L[t]], V.weld[L[t + 1]]); join(U, V.weld[L[t]], V.weld[L[t + 2]]); } for (const [a, b] of B.bonds) join(U, a, b);
-  const out = new Map(), of = (w) => { const r = find(U, w); let q = out.get(r); if (!q) out.set(r, q = { V: { pos: [], nrm: [], uv: [], col: [], age: [], elem: [], core: [], weld: [], rad: [] }, bark: [], cap: [], welds: 0, bonds: [], groups: [], caps: [], skeleton: B.skeleton, H: B.H, axis: B.axis, m: new Map(), w: new Map() }); return q; };
+  const out = new Map(), of = (w) => { const r = find(U, w); let q = out.get(r); if (!q) out.set(r, q = { V: { pos: [], nrm: [], uv: [], col: [], age: [], elem: [], core: [], weld: [], rad: [], sway: [] }, bark: [], cap: [], welds: 0, bonds: [], groups: [], caps: [], skeleton: B.skeleton, H: B.H, axis: B.axis, m: new Map(), w: new Map() }); return q; };
   const W = (q, w) => { if (!q.w.has(w)) q.w.set(w, q.welds++); return q.w.get(w); };
-  const copy = (q, i) => { if (q.m.has(i)) return q.m.get(i); const k = q.V.weld.length; q.m.set(i, k); for (const [f, z] of [['pos', 3], ['nrm', 3], ['uv', 2], ['col', 3], ['age', 1], ['elem', 1], ['core', 4], ['rad', 1]]) for (let c = 0; c < z; c++) q.V[f].push(V[f][i * z + c]); q.V.weld.push(W(q, V.weld[i])); return k; };
+  const copy = (q, i) => { if (q.m.has(i)) return q.m.get(i); const k = q.V.weld.length; q.m.set(i, k); for (const [f, z] of [['pos', 3], ['nrm', 3], ['uv', 2], ['col', 3], ['age', 1], ['elem', 1], ['core', 4], ['rad', 1], ['sway', 12]]) for (let c = 0; c < z; c++) q.V[f].push(V[f][i * z + c]); q.V.weld.push(W(q, V.weld[i])); return k; };
   for (const f of ['bark', 'cap']) { const L = B[f]; for (let t = 0; t < L.length; t++) { const q = of(V.weld[L[t]]); q[f].push(copy(q, L[t])); } }
   for (const [a, b] of B.bonds) { const q = of(a); q.bonds.push([W(q, a), W(q, b)]); } for (const g of B.groups) { const q = of(g.weld); q.groups.push({ ...g, weld: W(q, g.weld) }); } for (const c of B.caps) { const q = of(c.weld); q.caps.push({ ...c, weld: W(q, c.weld) }); }
   const R = [...out.values()].filter((q) => q.bark.length || q.cap.length > 36); /* a splinter cut off its face is gone, not a body of its own */ for (const q of R) { q.map = (w) => q.w.get(w); delete q.m; } return R;

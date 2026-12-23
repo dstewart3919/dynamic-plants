@@ -23,10 +23,11 @@ export function shapeRatio(shape, r, W = {}) {
     case 6: return 1 - 0.8 * r; // inverse conical
     case 7: return r <= 0.7 ? 0.5 + 0.5 * r / 0.7 : 0.5 + 0.5 * (1 - r) / 0.3; // tend flame
     case 8: { const pk = W.pruneWidthPeak ?? 0.5; return r <= 0 || r >= 1 ? 0 : r < pk ? Math.pow(r / pk, W.prunePowerLow ?? 0.5) : Math.pow((1 - r) / (1 - pk), W.prunePowerHigh ?? 0.5); } // envelope
+    case 9: return 0.09 + 0.91 * Math.pow(r, 0.95); // spire (v35): a pointed conifer
     default: return 1;
   }
 }
-export const WP_SHAPES = ['Conical', 'Spherical', 'Hemispherical', 'Cylindrical', 'Tapered cylindrical', 'Flame', 'Inverse conical', 'Tend flame', 'Envelope'];
+export const WP_SHAPES = ['Conical', 'Spherical', 'Hemispherical', 'Cylindrical', 'Tapered cylindrical', 'Flame', 'Inverse conical', 'Tend flame', 'Envelope', 'Spire (pointed)'];
 export const WP_DEF = { levels: 3, ratio: 0.015, ratioPower: 1.2, flare: 0.6, baseSplits: 0, baseSize: [0.3, 0.02, 0.02, 0.02], downAngle: [0, 60, 45, 45], downAngleV: [0, -50, 10, 10], rotate: [0, 140, 140, 77], rotateV: [0, 0, 0, 0], branches: [1, 50, 30, 10], length: [1, 0.3, 0.6, 0], lengthV: [0, 0, 0, 0], taper: [1, 1, 1, 1], segSplits: [0, 0, 0, 0], splitAngle: [40, 0, 0, 0], splitAngleV: [5, 0, 0, 0], curveRes: [5, 5, 3, 1], curve: [0, -40, -40, 0], curveBack: [0, 0, 0, 0], curveV: [20, 50, 75, 0], radiusMod: [1, 1, 1, 1], leafBlosNum: 40, leafScale: 0.17, leafScaleX: 1, tropism: [0, 0, 0.5], pruneRatio: 0, pruneWidth: 0.5, gScale: 13, gScaleV: 3, shape: 7 };
 const D2R = Math.PI / 180;
 
@@ -85,13 +86,14 @@ function growWP(p, detail, fork = 1) {
       }
       density = n / Math.max(1e-3, s.len - base);
     }
-    const sub = twig ? 1 : Math.max(1, Math.min(4, Math.ceil(density * segL / 2)));
+    const sub0 = twig ? 1 : Math.max(1, Math.min(4, Math.ceil(density * segL / 2)));
     let d = s.d, x = s.x, node = s.node, err = s.splitErr ?? 0, rot = s.rot ?? rng() * 360, alt = 1, childAcc = rng();
     const axis0 = s.d, helixK = helix ? Math.abs(cv) * D2R : 0;
     if (helix && s.seg0 === 0) d = v3.norm(v3.rot(axis0, ortho(axis0), helixK));
     const isHost = L === levels - 1 && (W.leafBlosNum ?? 0) !== 0 && p.leaves !== false;
     const hostCount = isHost ? Math.abs(W.leafBlosNum) * (L === 0 ? 1 : shapeRatio(4, s.offset / Math.max(1e-3, s.parentLen))) * (twigsToLeaves ? Math.max(1, A('branches', L0 - 1) * 0.35) : 1) : 0;
     for (let i = s.seg0; i < res; i++) {
+      const sub = L === 0 && W.shape === 9 && i >= res - 2 ? 5 : sub0;
       for (let k = 1; k <= sub; k++) {
         const pos = v3.add(nodes[node].pos, v3.mul(d, segL / sub)); if (pos[1] < 0) pos[1] = 0;
         const zt = (i + k / sub) / res, along = zt * s.len;
@@ -161,6 +163,8 @@ function growWP(p, detail, fork = 1) {
   let acc = rng(); for (const [n, c] of hosts) { acc += c * q; const k = Math.floor(acc); acc -= k; nodes[n].leafN += k; if (nodes[n].leafN) nodes[n].leaf = true; }
   const perCard = 1 / q;
   nodes.wpLeaf = { perCard, sprig: perCard >= 1.8 ? Math.min(14, Math.round(perCard)) : 0, size: W.leafScale * (p.wpLeafScale ?? 1) * (perCard >= 1.8 ? Math.min(4.2, 0.9 + 0.6 * Math.sqrt(perCard)) : 1) * (0.5 + 0.5 * scale / Math.max(1, W.gScale)), aspect: perCard >= 1.8 ? 1 : Math.max(0.15, W.leafScaleX ?? 1), want: Math.round(want), cards: budget };
+  if (W.shape === 9) for (const n of nodes) if (n.sid === nodes[0].sid && n.pos[1] > scale * 0.86) { n.leafN += 5; n.leaf = n.lead = true; } // the leader is green to its tip
+  if (W.shape === 9) for (const n of nodes) if (n.leafN) { const r = Math.max(0, Math.min(1, (scale - n.pos[1]) / Math.max(0.1, scale - baseLen))); n.leafK = n.lead ? 0.7 : 0.42 + 0.58 * Math.min(1, Math.pow(r * 2.2, 0.8)); }
   nodes.wpScale = scale;
   return nodes;
 }
