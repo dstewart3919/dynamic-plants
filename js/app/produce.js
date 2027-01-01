@@ -25,10 +25,10 @@ export function skinMaterial(s) {
 }
 const inUse = (m) => { let hit = false; assetRoot.traverse((o) => { if (o.material === m) hit = true; }); return hit || state.asset?.lods.some((L) => L.some((p) => p.materials === m)); };
 // a waxy highlight and a soft sky reflection for shiny skins: a few instructions, no second layer to render
-function glaze(m, k) {
+export function glaze(m, k, deep = '1.42', dim = '1.0') {
   const prev = m.onBeforeCompile, key = m.customProgramCacheKey, u = m.userData.glaze = { value: k };
   m.onBeforeCompile = (sh, r) => { prev.call(m, sh, r); sh.uniforms.uGlaze = u; sh.uniforms.uSunV = windU.uSunV; sh.uniforms.uSunC = windU.uSunC;
-    sh.fragmentShader = `uniform float uGlaze;\n${/uniform vec3 uSunV;/.test(sh.fragmentShader) ? '' : 'uniform vec3 uSunV;\n'}${/uniform vec3 uSunC;/.test(sh.fragmentShader) ? '' : 'uniform vec3 uSunC;\n'}` + sh.fragmentShader.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  diffuseColor.rgb = pow(max(diffuseColor.rgb, 0.0), vec3(1.42)); // the studio light is strong: deepen the skin').replace('#include <opaque_fragment>', `
+    sh.fragmentShader = `uniform float uGlaze;\n${/uniform vec3 uSunV;/.test(sh.fragmentShader) ? '' : 'uniform vec3 uSunV;\n'}${/uniform vec3 uSunC;/.test(sh.fragmentShader) ? '' : 'uniform vec3 uSunC;\n'}` + sh.fragmentShader.replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\n  diffuseColor.rgb = pow(max(diffuseColor.rgb, 0.0), vec3(${deep})) * ${dim}; // the studio light is strong: deepen the skin`).replace('#include <opaque_fragment>', `
   if (uGlaze > 0.0) { vec3 gV = normalize(vViewPosition), gN = normalize(mix(normal, normalize(vNormal), 0.6)); if (dot(gN, gV) < 0.0) gN = -gN; vec3 gR = reflect(-gV, gN); float gF = 0.02 + 0.3 * pow(1.0 - max(dot(gN, gV), 0.0), 5.0), up = (viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz.x * gR.x + (viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).y * gR.y + (viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).z * gR.z;
     float lit = clamp(dot(reflectedLight.directDiffuse, vec3(1.2)) / max(dot(diffuseColor.rgb, vec3(0.4)) + 0.05, 0.05), 0.0, 1.0);
     outgoingLight += uGlaze * (gF * mix(vec3(0.10, 0.10, 0.09), vec3(0.75, 0.85, 1.0), smoothstep(-0.15, 0.7, up)) + uSunC * 0.55 * lit * pow(max(dot(gR, uSunV), 0.0), 220.0)); }

@@ -4,7 +4,7 @@ import { $, el } from './dom.js';
 import { state } from './state.js';
 import { assetRoot, camera, controls, sun, frameHooks, groundDisc, shadowsNow, shadowPace, placeSun } from './viewport.js';
 import { texFrom, windU, farMaterial } from './shading.js';
-import { toGeometry, triCount, vertCount, trisOf } from './geometry.js';
+import { toGeometry, triCount, vertCount, trisOf, nearFirst } from './geometry.js';
 import { spriteOpt, bakeSprite, spriteKey } from './bake.js';
 import { checkerCanvas } from '../textures.js';
 import { showWeather } from './weather.js';
@@ -45,7 +45,7 @@ export function showAsset({ frame = false } = {}) {
     if (!state.checker && !Array.isArray(mat) && mat.userData?.depthMat) mesh.customDepthMaterial = mat.userData.depthMat;
     mesh.castShadow = !part.noShadow && !(light && li < 2); mesh.receiveShadow = true; mesh.name = part.name;
     mesh.onBeforeRender = keepFor(grp); if (part.geom.items) mesh.userData.hang = part; if (part.role === 'hair') mesh.userData.hair = true;
-    grp.add(mesh);
+    grp.add(mesh); if (li < 2 && part.role === 'cards' && !part.instances && part.geom.index?.length > 1500 && !state.wire) setTimeout(() => { if (mesh.parent && grp.parent && state.asset === a) nearFirst(mesh, part.geom); }, 350); // v41, once the sliders are still
   }
   if (light && li < 2) for (const part of a.shadowParts()) { const m = shadowOnly(new THREE.Mesh(toGeometry(part.geom), part.materials)); m.customDepthMaterial = [].concat(part.materials)[0]?.userData?.depthMat; m.name = `shadow_${part.name}`; grp.add(m); }
   }
@@ -99,7 +99,7 @@ export function frameAsset() {
   controls.target.copy(c);
   const dir = new THREE.Vector3(0.75, 0.42, 1).normalize();
   camera.position.copy(c).addScaledVector(dir, (r / Math.sin((camera.fov * Math.PI) / 360)) * 1.05);
-  camera.near = Math.max(0.01, Math.min(r / 100, 0.02)); camera.far = r * 200; camera.updateProjectionMatrix();
+  camera.near = Math.max(r < 0.5 ? 0.002 : 0.01, Math.min(r / 100, 0.02)); camera.far = r * 200; camera.updateProjectionMatrix();
   sun.shadow.camera.left = sun.shadow.camera.bottom = -r * 1.6; sun.shadow.camera.right = sun.shadow.camera.top = r * 1.6;
   placeSun(c, r);
   groundDisc.scale.setScalar(Math.max(1, r / 25));

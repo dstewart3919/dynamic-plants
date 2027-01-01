@@ -1,5 +1,6 @@
 // Plain-array geometry <-> three.js, triangle counts, instancing helpers.
 import * as THREE from 'three';
+import { leafOrders } from '../core/crown.js';
 
 // limb pivots only steer the sway: half floats are plenty and halve what the graphics card has to read
 function halfAttr(a, size) { const o = new Uint16Array(a.length); for (let i = 0; i < a.length; i++) o[i] = THREE.DataUtils.toHalfFloat(a[i]); return new THREE.Float16BufferAttribute(o, size); }
@@ -16,6 +17,16 @@ export function toGeometry(g, { windAsColor = false, full = false } = {}) {
   if (g.groups) for (const gr of g.groups) geo.addGroup(gr.start, gr.count, gr.materialIndex);
   geo.computeBoundingSphere();
   return geo;
+}
+// v41 near leaves first: the same triangles in six orders, one for each side the camera can be on (core/crown.js), so that what lies
+// behind is skipped before it is shaded. which side: 0…5 for a camera at `v` in the tree's own space
+export const sideOf = (x, y, z) => { const a = Math.abs(x), b = Math.abs(y), c = Math.abs(z), k = a >= b && a >= c ? 0 : b >= c ? 1 : 2; return k * 2 + ([x, y, z][k] < 0 ? 1 : 0); };
+export const ordersOf = (g) => (g.leafOrder ??= leafOrders(g));
+const eye = new THREE.Vector3();
+/** One mesh: all six lists in its index, the right one picked just before it is drawn. */
+export function nearFirst(mesh, g) {
+  const L = ordersOf(g), n = g.index.length, all = new L[0].constructor(n * 6); L.forEach((o, k) => all.set(o, k * n)); const G = mesh.geometry, c = G.boundingSphere.center, prev = mesh.onBeforeRender; G.setDrawRange(0, n); G.setIndex(new THREE.BufferAttribute(all, 1));
+  mesh.onBeforeRender = (r, s, cam, ...rest) => { eye.setFromMatrixPosition(cam.matrixWorld); mesh.worldToLocal(eye).sub(c); G.setDrawRange(sideOf(eye.x, eye.y, eye.z) * n, n); prev?.call(mesh, r, s, cam, ...rest); };
 }
 export const triCount = (g) => (g.index ? g.index.length : g.position.length / 3) / 3;
 export const vertCount = (g) => g.position.length / 3;
