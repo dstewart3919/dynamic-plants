@@ -100,6 +100,18 @@ const trimmed = packMesh(trimmedCards);          // the same for trimmed cards o
 
 `position` has a fourth channel, the branch number (× 65535).
 
+**`coverageMips`: leaves that hold up far away.** Averaged mip levels make alpha fade, so crowns grow thin with distance. These levels are corrected, cell by cell, until as much of each cell passes the alpha test as in the full picture.
+
+```js
+import { coverageMips } from './js/core/alphamips.js';
+coverageMips(rgba, W, { test: 0.45 }).forEach((m, level) => gl.texImage2D(gl.TEXTURE_2D, level, gl.RGBA8, m.width, m.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, m.data));
+await __foundry.overdraw({ distance: true, b: { alphaMips: true } });     // measures it
+```
+
+About 95 pixels tall, the conifer keeps 86% of its crown instead of 5%, the willow 90% instead of none, the oak 94% instead of 80%. Near trees look the same, apart from needles and willow leaves, which were already thinning. In the tool: `alphaMips: true`.
+
+![coverage mips](docs/cheaper-leaves/mips.png)
+
 **Tried and not kept**
 
 - *Inner occluder* (a closed mesh in the heart of the crown, drawn to depth first): most crowns are only about two leaves deep, and 14–60% of the mesh showed through the gaps. On the one crown that hid it, the whorled spruce, it saved 2–7%.
