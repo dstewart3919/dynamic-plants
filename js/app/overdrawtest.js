@@ -1,14 +1,15 @@
 // Overdraw test (v40). Console: await __foundry.overdraw() → leaf fragments shaded per crown pixel for eight plants, each
 // from eight sides. Options: { presets: [['trees', 'Conifer'], …], a: {}, b: { … } } builds every plant twice, with the
-// settings a and b laid over the preset, and compares them. { shadow: true } measures the shadow mesh instead. size: pixels; draw: { order, occluder } uses those outputs in b.
+// settings a and b laid over the preset, and compares them. { shadow: true } measures the shadow mesh instead,
+// { distance: true, b: { alphaMips: true } } how well crowns hold their size far away. size: pixels; draw: { order, occluder } uses those outputs in b.
 import { TABS } from './panels.js';
 import { alphaMips, viewFrom, target, draw } from '../core/overdraw.js';
 
 export const OVERDRAW_PRESETS = [['trees', 'Conifer'], ['trees', 'Broadleaf (oak)'], ['trees', 'Weeping willow'], ['trees', 'Coconut palm'], ['trees', 'Birch (tall)'], ['bushes', 'Rounded shrub'], ['trees', 'Ash (recursive)'], ['trees', 'Spruce (whorled)']]; // the last two: the sparse one and the dense one;
 const mips = new WeakMap();
 function mipsOf(mat) { // the texture's own mip levels when it has them (v40 step 7), else plain averages, as the driver makes
-  const c = mat.map.image; if (mips.has(mat.map)) return mips.get(mat.map); const W = c.width, lv = mat.map.mipmaps?.length > 1 ? mat.map.mipmaps.map((m) => { const d = m.data || m.getContext('2d').getImageData(0, 0, m.width, m.width).data, A = new Uint8Array(m.width * m.width); for (let i = 0; i < A.length; i++) A[i] = d[i * 4 + 3]; return { A, W: m.width }; }) : null;
-  let r = lv; if (!r) { const D = c.getContext('2d').getImageData(0, 0, W, W).data, A = new Uint8Array(W * W); for (let i = 0; i < A.length; i++) A[i] = D[i * 4 + 3]; r = alphaMips(A, W); } mips.set(mat.map, r); return r;
+  const c = mat.map.image, had = mips.get(mat.map), own = mat.map.mipmaps?.length || 0; if (had?.own === own) return had; const W = c.width, lv = mat.map.mipmaps?.length > 1 ? mat.map.mipmaps.map((m) => { const d = m.data || m.getContext('2d').getImageData(0, 0, m.width, m.width).data, A = new Uint8Array(m.width * m.width); for (let i = 0; i < A.length; i++) A[i] = d[i * 4 + 3]; return { A, W: m.width }; }) : null;
+  let r = lv; if (!r) { const D = c.getContext('2d').getImageData(0, 0, W, W).data, A = new Uint8Array(W * W); for (let i = 0; i < A.length; i++) A[i] = D[i * 4 + 3]; r = alphaMips(A, W); } r.own = own; mips.set(mat.map, r); return r;
 }
 /** One plant from `sides` directions. → { shaded, crown, masks, perPixel } */
 export function measure(asset, { size = 384, sides = 8, order = false, occluder = false, far = 1, box = null } = {}) {
@@ -22,6 +23,8 @@ export function measure(asset, { size = 384, sides = 8, order = false, occluder 
   }
   out.perPixel = out.shaded / Math.max(1, out.crown); return out;
 }
+// crown size from further and further away, as a share of its size in a picture four times as large: below 100 it grows thin
+function fading(tab, name, a, b) { const o = {}; let near = 0; for (const [k, over] of [['', a], ['b ', b]]) { if (!over) continue; const A = TABS[tab].build(name, over); near ||= (measure(A, { size: 1536, sides: 8 }).crown) / 16; for (const far of [1, 2, 4, 8, 16]) { const r = measure(A, { far, sides: far > 4 ? 16 : 8 }), s = r.crown * far * far * (far > 4 ? 0.5 : 1); o[`${k}${far}× away`] = Math.round((s / near) * 100); } } return o; }
 // which of the six leaf orders suits a view along f: +x −x +y −y +z −z, by the side the camera is on
 export const sideOf = (f) => { const a = f.map(Math.abs), k = a[0] >= a[1] && a[0] >= a[2] ? 0 : a[1] >= a[2] ? 1 : 2; return k * 2 + (f[k] < 0 ? 0 : 1); };
 /** The sun's pass: the visible meshes against asset.shadow, in a shadow map of 3 cm texels from four sun heights. */
@@ -38,9 +41,9 @@ export function measureShadow(asset) {
   }
   const card = parts.find((p) => p.name === 'leaves').geom; return { 'shadow fragments %': +((r.after / r.before - 1) * 100).toFixed(1), 'in 2×2 blocks %': +((r.bb / r.ba - 1) * 100).toFixed(1), 'leaf area % of trimmed cards': +((area(asset.shadow.leaves) / area(card)) * 100).toFixed(0), '% of full cards': +((asset.shadow.area.leaves / asset.shadow.area.cards) * 100).toFixed(0), 'outline %': +((r.out / r.oa) * 100).toFixed(2), 'outline % of a 1 cm nudge': +((r.nudge / r.oa) * 100).toFixed(2), 'shadow size %': +((r.b / r.a - 1) * 100).toFixed(2), 'filtered difference %': +((r.soft / r.a) * 100).toFixed(1), tris: `${parts.reduce((s, p) => s + p.geom.index.length / 3, 0)} → ${(asset.shadow.leaves.index.length + asset.shadow.bark.index.length) / 3}` };
 }
-export async function overdraw({ presets = OVERDRAW_PRESETS, a = {}, b = null, size = 384, sides = 8, draw: dr = {}, far = 1, shadow = false } = {}) {
+export async function overdraw({ presets = OVERDRAW_PRESETS, a = {}, b = null, size = 384, sides = 8, draw: dr = {}, far = 1, shadow = false, distance = false } = {}) {
   const rows = []; if (shadow) { for (const [tab, name] of presets) rows.push({ plant: name, ...measureShadow(TABS[tab].build(name, { ...a, shadowMesh: true })) }); console.table(rows); return rows; } for (const [tab, name] of presets) {
-    await TABS[tab].ready?.(); const A = measure(TABS[tab].build(name, a), { size, sides, far }), r = { plant: name, 'fragments / crown px': +A.perPixel.toFixed(2) };
+    if (distance) { rows.push({ plant: name, ...fading(tab, name, a, b) }); await new Promise((q) => setTimeout(q, 0)); continue; } await TABS[tab].ready?.(); const A = measure(TABS[tab].build(name, a), { size, sides, far }), r = { plant: name, 'fragments / crown px': +A.perPixel.toFixed(2) };
     if (b) { const t = performance.now(), B = measure(TABS[tab].build(name, b), { size, sides, far, box: A.box, ...dr }); let x = 0, n = 0, w = 0; A.masks.forEach((M, s) => { const N = B.masks[s], P = A.tops[s], Q = B.tops[s]; for (let i = 0; i < M.length; i++) { n += M[i]; x += M[i] ^ N[i]; if (P[i] === 1 && Q[i] === 2) w++; } }); Object.assign(r, { after: +(B.shaded / Math.max(1, A.crown)).toFixed(2), 'fragments %': +((B.shaded / Math.max(1, A.shaded) - 1) * 100).toFixed(1), 'in 2×2 blocks %': +((B.blocks / Math.max(1, A.blocks) - 1) * 100).toFixed(1), 'outline changed %': +((x / n) * 100).toFixed(2), 'wood laid bare %': +((w / n) * 100).toFixed(2), 'leaf tris': `${A.tris} → ${B.tris}`, ms: Math.round(performance.now() - t) }); }
     rows.push(r); await new Promise((q) => setTimeout(q, 0));
   }
