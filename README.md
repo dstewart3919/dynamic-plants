@@ -65,6 +65,18 @@ drawLeaves(tree.leaves.leafOrder[k * 2 + (v[k] < 0 ? 1 : 0)]);   // one index bu
 
 ![layers shaded](docs/cheaper-leaves/layers.png)
 
+**`shadowMesh: true`: a mesh for the sun's shadow pass.** Adds `shadow: { leaves, bark, area }`: solid leaf shapes instead of cards, so the pass needs no texture, no alpha test and shades no empty corners, plus simpler wood. Wind weights and pivots are included, so it sways with the tree. Needs `leafMask`. Fruit, ivy and roots are not in it.
+
+```js
+const tree = generateTree({ ...preset, shadowMesh: true, leafMask: mask });
+if (tree.shadow) { drawDepth(tree.shadow.bark); if (tree.shadow.leaves) drawDepth(tree.shadow.leaves); }   // in place of bark and leaves, two-sided
+await __foundry.overdraw({ shadow: true });     // measures it
+```
+
+It shades 50–68% fewer shadow fragments (palm: 20%) with 32–51% of the area of the trimmed cards (palm: 72%). The shadow's outline, with gaps under 30 cm filled, moves 1.1–3.5% in a map of 3 cm texels; moving the same cards by 1 cm changes it 0.9–3.7%. Inside the crown the specks of light fall in other places.
+
+![shadow](docs/cheaper-leaves/shadow.png)
+
 **Tried and not kept**
 
 - *Inner occluder* (a closed mesh in the heart of the crown, drawn to depth first): most crowns are only about two leaves deep, and 14–60% of the mesh showed through the gaps. On the one crown that hid it, the whorled spruce, it saved 2–7%.

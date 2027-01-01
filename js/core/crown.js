@@ -1,11 +1,13 @@
 // Crown work for cheaper leaves (v40): which cards of a crown are buried. Pure data in and out: no three.js, no DOM.
+import { cellOutlines } from './leafoutline.js';
 
-/** What is painted in a leaf atlas, small enough to keep: four cells of n × n (0 | 1), column + 2 × row, rows from the
- *  bottom, as the cards number them. alpha: one byte per texel of the W × W atlas, first row at the top. */
+/** What is painted in a leaf atlas, small enough to keep and to send to a worker: four cells of n × n (0 | 1), column + 2 × row, rows from the
+ *  bottom, as the cards number them. alpha: one byte per texel of the W × W atlas, first row at the top.
+ *  outlines: what trimCards cuts the cards to. grey: the same at 2n with the grey kept, and the share of each cell that is painted (for tracing outlines). */
 export function leafMask(alpha, W, n = 64, cut = 115) {
-  const S = W / 2, k = S / n, cells = [];
-  for (let c = 0; c < 4; c++) { const x0 = (c % 2) * S, y0 = (1 - (c >> 1)) * S, M = new Uint8Array(n * n); for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { let s = 0, m = 0; for (let j = Math.floor((n - 1 - y) * k); j < (n - y) * k; j++) for (let i = Math.floor(x * k); i < (x + 1) * k; i++) { s += alpha[(y0 + j) * W + x0 + i]; m++; } M[y * n + x] = s / m > cut ? 1 : 0; } cells.push(M); }
-  return { n, cells };
+  const S = W / 2, small = (c, n) => { const k = S / n, x0 = (c % 2) * S, y0 = (1 - (c >> 1)) * S, M = new Uint8Array(n * n); for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { let s = 0, m = 0; for (let j = Math.floor((n - 1 - y) * k); j < (n - y) * k; j++) for (let i = Math.floor(x * k); i < (x + 1) * k; i++) { s += alpha[(y0 + j) * W + x0 + i]; m++; } M[y * n + x] = s / m; } return M; };
+  const C = [0, 1, 2, 3], g = Math.min(S, n * 2), fill = C.map((c) => { let q = 0; for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) if (alpha[((1 - (c >> 1)) * S + y) * W + (c % 2) * S + x] > cut) q++; return q / S / S; });
+  return { n, outlines: cellOutlines(alpha, W), cells: C.map((c) => small(c, n).map((x) => (x > cut ? 1 : 0))), grey: { n: g, cells: C.map((c) => small(c, g)), fill } };
 }
 const DIRS = Array.from({ length: 24 }, (_, v) => { const y = -0.45 + (1.35 * (v + 0.5)) / 24, a = v * 2.39996, r = Math.sqrt(1 - y * y); return [Math.cos(a) * r, y, Math.sin(a) * r]; });
 
