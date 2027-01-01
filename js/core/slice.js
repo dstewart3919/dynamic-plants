@@ -44,7 +44,7 @@ export function makeBody({ wood, foliage = [], skeleton = null, pivots = null })
   // foliage: one group per card, strand or clump, hung on the nearest wood
   foliage.forEach((f, fi) => {
     const g = f.geom, m = g.position.length / 3, W = range(m); for (let t = 0; t < g.index.length; t += 3) { join(W, g.index[t], g.index[t + 1]); join(W, g.index[t], g.index[t + 2]); }
-    const S = f.strandOf, G = new Map(); for (let i = 0; i < m; i++) { const k = S ? S[Math.floor(i / 4)] : find(W, i); let a = G.get(k); if (!a) G.set(k, a = []); a.push(i); }
+    const S = f.strandOf, O = g.cardOf, G = new Map(); for (let i = 0; i < m; i++) { const k = O ? O[i] : S ? S[Math.floor(i / 4)] : find(W, i); let a = G.get(k); if (!a) G.set(k, a = []); a.push(i); }
     for (const a of G.values()) { let x = 0, y = 0, z = 0; const base = f.clump ? a : a.slice(0, 2); for (const i of base) { x += g.position[i * 3]; y += g.position[i * 3 + 1]; z += g.position[i * 3 + 2]; } const k = base.length, q = all(x / k, y / k, z / k); if (q >= 0) B.groups.push({ part: fi, verts: a, weld: V.weld[q] }); }
   });
   for (const s of skeleton || []) for (let i = 0; i + 1 < s.pts.length; i++) if (s.rad[i] > 0.012) { const m = v3.lerp(s.pts[i], s.pts[i + 1], 0.5), q = onElem(s.elem, m); if (q >= 0) B.caps.push({ a: s.pts[i], b: s.pts[i + 1], r: (s.rad[i] + s.rad[i + 1]) / 2, elem: s.elem, level: s.level, weld: V.weld[q] }); }
