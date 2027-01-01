@@ -89,6 +89,17 @@ Hazel, salal, azalea, holly and the rounded shrub shade 43–59% fewer fragments
 
 ![solid leaves](docs/cheaper-leaves/solid.png)
 
+**`packed: true`: smaller vertices.** Adds `packed: { bark, leaves }` beside the normal output: 16-bit positions and UVs with a scale and an offset, 8-bit normals, colours and wind, and 16-bit indices under 65,536 vertices. 56–59% less memory; positions stay within 0.1 mm. It saves memory and bandwidth, not fragments.
+
+```js
+import { packMesh } from './js/core/packverts.js';
+const { bark, leaves } = generateTree({ ...preset, packed: true }).packed;
+const { array, size, normalized, scale, offset } = leaves.attributes.position;   // value = normalised value × scale + offset
+const trimmed = packMesh(trimmedCards);          // the same for trimmed cards or for `shadow.leaves`
+```
+
+`position` has a fourth channel, the branch number (× 65535).
+
 **Tried and not kept**
 
 - *Inner occluder* (a closed mesh in the heart of the crown, drawn to depth first): most crowns are only about two leaves deep, and 14–60% of the mesh showed through the gaps. On the one crown that hid it, the whorled spruce, it saved 2–7%.
