@@ -31,4 +31,17 @@ A ▦ Presets browser shows every preset of a tab as thumbnails.
 
 Open the page with `?selftest`, or run `await __foundry.selfTest()` in the console. It builds every preset and its LOD chain, then checks the data that engines rely on.
 
+## Cheaper leaves: options for game engines
+
+On a phone a tree costs pixels, not triangles: leaf cards overlap, and every layer is shaded before the card knows which one is in front. The options below are for an engine that builds trees with `js/core` (no three.js, no DOM, so a worker can run it). All are off by default, and the same seed still gives the same tree.
+
+**Overdraw test.** In the console, `await __foundry.overdraw()` builds eight plants, draws each from eight sides in software and reports how many leaf fragments are shaded per crown pixel. Give it settings to compare:
+
+```js
+await __foundry.overdraw({ b: { cullInner: 1 } });                          // before and after one option
+await __foundry.overdraw({ presets: [['bushes', 'Hazel']], size: 1100 });   // other plants, closer
+```
+
+It counts fragments. It cannot tell you milliseconds on a real phone.
+
 Bark and grass-ground textures use the per-texel method from [Parallax Texture Generator](https://github.com/dstewart3919/dstewart3919.github.io); several techniques are re-implemented from [SmartCoreScene1](https://github.com/SamG-Coder/SmartCoreScene1) (MIT). Weber & Penn branching is written from the 1995 paper; joined limbs follow the method of Modular Tree's manifold mesher; density AO and branching roots follow MTree. These are re-implementations: no GPL code is included. The Alien tab runs AstrobotanyJS itself (MIT), bundled unmodified from one commit with its licence notices in `js/vendor/astrobotany.min.js`.
