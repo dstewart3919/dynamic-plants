@@ -530,7 +530,7 @@ export function meshTree(nodes, p, lod = 0) {
     const ids = c.parentNode >= 0 ? [c.parentNode, ...c.nodes] : c.nodes, a = nodes[ids[0]].pos, b = nodes[ids[ids.length - 1]].pos;
     let ext = 0; for (let i = 1; i < ids.length; i++) ext += v3.dist(nodes[ids[i]].pos, nodes[ids[i - 1]].pos);
     const par = c.parentNode >= 0 ? nodeChain[c.parentNode] : -1;
-    return { pivot: a.slice(), x: ext > 1e-6 ? v3.norm(v3.sub(b, a)) : [0, 1, 0], extent: Math.max(1e-3, ext), parent: par < 0 ? ci : par, level: c.level };
+    return { pivot: a.slice(), x: ext > 1e-6 ? v3.norm(v3.sub(b, a)) : [0, 1, 0], extent: Math.max(1e-3, ext), parent: par < 0 ? ci : par, level: c.level, path: ids.map((i) => nodes[i].pos) }; // path: the whole centreline (v39, for the skeleton)
   });
   const skeleton = [], cuts = []; // LOD-final centrelines (collision); sawn ends (props)
   // density-AO occluders come from the growth graph, not this LOD's mesh, so every LOD gets the same shading:
