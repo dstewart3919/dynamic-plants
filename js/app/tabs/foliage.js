@@ -24,6 +24,7 @@ import { grownParams, opening } from '../../core/growth.js';
 import { puffFromPoints, cardCenters } from '../../core/puff.js';
 import { clusterCards, buildClumps } from '../../core/clumps.js';
 import { paintAnime } from '../../core/anime.js';
+import { leafMask } from '../../core/crown.js';
 import { generatePalm, PALM_PRESETS } from '../../core/palm.js';
 import { buildSucculent, SUCCULENT_PRESETS } from '../../core/succulent.js';
 import { IVY_LEAF, MAPLE_LEAF, leafAtlasCanvas, leafMapsFrom, barkMaps, barkMapsFull, BARK_STYLES, BARK_LABELS, BARK_DEPTH } from '../../textures.js';
@@ -155,6 +156,8 @@ function fitTo(from, to, g) {
   const [c0, e0] = box(from.position), [c1, e1] = box(to.position), k = Math.min(1, 0.15 + g * 3), s = e1.map((e, i) => (e / e0[i]) * k);
   return (q) => { if (!q) return q; const P = new Float32Array(q.position); for (let i = 0; i < P.length; i++) P[i] = c1[i % 3] + (P[i] - c0[i % 3]) * s[i % 3]; return { ...q, position: P }; };
 }
+const masks = new WeakMap();
+const maskFor = (c) => { if (!masks.has(c)) { const W = c.width, D = c.getContext('2d').getImageData(0, 0, W, W).data, A = new Uint8Array(W * W); for (let i = 0; i < A.length; i++) A[i] = D[i * 4 + 3]; masks.set(c, leafMask(A, W)); } return masks.get(c); };
 function treeParts(m, mats, canopy = 'cards', puffGeom = null, inside = false, clumps = null) {
   const trim = (g) => (mats.trim === false || g.strandOf ? g : trimCards(g, mats.leaf.map.image)); // v24: cards cut to the painted leaf
   const bunches = m.hang?.length ? [{ name: 'fruit_stalks', geom: m.fruit, materials: fruitStalks(m.height), role: 'fruit', uvMode: 'none' }, ...hangParts(m.ripeness ? m.hang.map((it) => (it.ripe === true ? { ...it, ripe: m.ripeness } : it)) : m.hang, m.hang.length > 60 ? 3 : m.hang.length > 24 ? 2 : 1, m.height, { body: 1 }).map((q, i) => ({ ...q, name: `nuts${i || ''}` }))] : []; // v37 palms
@@ -262,6 +265,7 @@ function buildOne(raw, kind, live = null) {
     p.detail = 1;
     for (let it = 0; it < 4; it++) { const m = meshTree(nodes, p, 0), t = (m.bark?.index.length || 0) / 3 + (m.leaves?.index.length || 0) / 3; if (Math.abs(t / p.triBudget - 1) < 0.06) break; const d = Math.max(0.25, Math.min(2, p.detail * Math.pow(p.triBudget / Math.max(1, t), 0.9))); if (d === p.detail) break; p.detail = d; }
   }
+  if (p.cullInner > 0 && !palm && mats.leaf?.map) p.leafMask = maskFor(mats.leaf.map.image); // v40
   let whole = null; if (live) live.detail = p.detail; if (!palm && (G < 0.999 || live)) { ({ nodes, p } = growStage(nodes, p, G, !!live, live?.memo)); if (G < 0.999) whole = p.grow.whole; }
   const m0 = grow(0);
   for (const k of ['bark', 'leaf', 'puff']) setWindHeight(mats[k], m0.height);
@@ -311,7 +315,7 @@ function buildOne(raw, kind, live = null) {
     height: m0.height, shadowParts: palm ? null : shadowParts,
     name: slug(p.preset), kind, lods: [lod0], crown, // crown: SmartCore self-shade ellipsoid (exported in manifest.json)
     skeleton: palm ? null : m0.skeleton, pivots: palm ? null : m0.pivots, leaves0: m0.leaves, seed: p.seed, shadowProxy: palm ? null : shadowProxy,
-    info: { generator: palm ? 'palm (trunk + fronds)' : p.mode === 'ls' ? 'L-system' : p.mode === 'rec' ? `recursive branching (EZ-Tree model)${p.trunk?.form && p.trunk.form !== 'none' ? ` + ${p.trunk.form} trunk` : ''}` : p.mode === 'whorl' ? 'whorled spruce (SmartCore model)' : p.mode === 'wp' ? `Weber & Penn (1995), ${nodes.wpLeaf.cards} leaf-card budget, side-branch detail ${nodes.wpLeaf.detail}` : 'space colonization', trellis: tr || undefined, season, params: p.grow ? { ...p, grow: undefined } : p, stats: m0.stats },
+    info: { generator: palm ? 'palm (trunk + fronds)' : p.mode === 'ls' ? 'L-system' : p.mode === 'rec' ? `recursive branching (EZ-Tree model)${p.trunk?.form && p.trunk.form !== 'none' ? ` + ${p.trunk.form} trunk` : ''}` : p.mode === 'whorl' ? 'whorled spruce (SmartCore model)' : p.mode === 'wp' ? `Weber & Penn (1995), ${nodes.wpLeaf.cards} leaf-card budget, side-branch detail ${nodes.wpLeaf.detail}` : 'space colonization', trellis: tr || undefined, season, params: p.grow || p.leafMask ? { ...p, grow: undefined, leafMask: undefined } : p, stats: m0.stats },
     makeLod: lodParts,
     optLog: `${clumpy ? `${canopy === 'anime' ? 'anime' : 'clumped'} canopy (${cl.clumps.length} clumps) · ` : ''}${season !== 'summer' ? season + ' · ' : ''}${p.barkInside ? 'inside-out bark · ' : ''}LODs regenerate from the growth graph${p.puffLod && canopy === 'cards' ? '; LOD2 = puffed canopy' : ''}${p.impostor ? (p.impostorType === 'octa' ? '; last LOD = octahedral impostor (64 views)' : '; last LOD = 4-card impostor') : ''}${snow ? '; snow = shader effect (up-facing normals)' : ''}`,
     statsLine: palm ? `${m0.stats.nodes} fronds · ${m0.stats.leafCards} leaflets · ${m0.height.toFixed(1)} m tall` : `${m0.stats.nodes} nodes · ${m0.stats.chains} branches · ${c0 ? `${c0.g.stats.clumps} clumps (${c0.g.stats.fringeCards} fringe cards)` : `${m0.stats.leafCards} leaf cards`} · ${m0.height.toFixed(1)} m tall`,
@@ -571,6 +575,7 @@ function panelFoliage(B) {
     Pf.check('Close-up detail (sharper leaves, veins, twigs and bark when you zoom in)', closeOpt, 'on', () => {});
     Pf.select('Close-up leaf texture', closeOpt, 'res', [[4, '2048 (about 40 MB)'], [8, '4096 (about 150 MB)']], () => { closeOpt.res = +closeOpt.res; });
     treeP.trimCards ??= true; Pf.check('Trim leaf cards to the leaf (fewer wasted pixels)', treeP, 'trimCards', re);
+    treeP.cullInner ??= 0; Pf.slider('Remove buried leaves (dense crowns only)', treeP, 'cullInner', 0, 1, 0.1, re);
     Pf.check('Light shadows in the preview', lightShadows, 'on', () => showAsset());
     Pf.note('Detail scales tube sides, rings along bends, which twigs are drawn and the number of leaf cards (cards grow to keep the crown full). With a budget set, the tool picks the detail that lands full-detail triangles on it (bark + leaf cards), and the lower LODs follow.');
   }

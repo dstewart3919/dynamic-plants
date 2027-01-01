@@ -14,11 +14,11 @@ function mipsOf(mat) { // the texture's own mip levels when it has them (v40 ste
 export function measure(asset, { size = 384, sides = 8, order = false, occluder = false, far = 1, box = null } = {}) {
   const parts = asset.lods[0], L = parts.filter((p) => p.name === 'leaves'), wood = parts.filter((p) => p.name !== 'leaves' && p.role !== 'cards'); const lo = box?.lo || [1e9, 1e9, 1e9], hi = box?.hi || [-1e9, -1e9, -1e9]; // box: the camera of an earlier run, so that two plants can be compared pixel by pixel
   if (!box) for (const p of parts) for (let i = 0; i < p.geom.position.length; i++) { lo[i % 3] = Math.min(lo[i % 3], p.geom.position[i]); hi[i % 3] = Math.max(hi[i % 3], p.geom.position[i]); }
-  const c = lo.map((x, k) => (x + hi[k]) / 2), R = Math.hypot(...lo.map((x, k) => (hi[k] - x) / 2)), fov = 0.7, d = (R / Math.sin(fov / 2)) * 0.86 * far, out = { shaded: 0, crown: 0, masks: [], box: { lo, hi } };
+  const c = lo.map((x, k) => (x + hi[k]) / 2), R = Math.hypot(...lo.map((x, k) => (hi[k] - x) / 2)), fov = 0.7, d = (R / Math.sin(fov / 2)) * 0.86 * far, out = { shaded: 0, crown: 0, masks: [], tops: [], box: { lo, hi } };
   for (let s = 0; s < sides; s++) {
     const a = ((s + 0.25) / sides) * Math.PI * 2, V = viewFrom([c[0] + Math.cos(a) * d, c[1] - 0.05 * R, c[2] + Math.sin(a) * d], c, fov, size), T = target(V); for (const p of wood) draw(T, p.geom.position, p.geom.index);
     for (const p of L) { const g = p.geom, m = [].concat(p.materials)[0]; if (occluder && asset.occluder) draw(T, asset.occluder.position, asset.occluder.index, null, true); const I = order && g.leafOrder ? g.leafOrder[sideOf(V.f)] : g.index; draw(T, g.position, I, { uv: g.uv, mips: m.alphaTest ? mipsOf(m) : null, test: m.alphaTest, solid: !m.alphaTest }); }
-    out.shaded += T.shaded; let n = 0; const M = new Uint8Array(size * size); for (let i = 0; i < M.length; i++) { if (T.leaf[i]) n++; M[i] = T.leaf[i] | T.solid[i]; } out.crown += n; out.masks.push(M);
+    out.shaded += T.shaded; let n = 0; const M = new Uint8Array(size * size); for (let i = 0; i < M.length; i++) { if (T.leaf[i]) n++; M[i] = T.leaf[i] | T.solid[i]; } out.crown += n; out.masks.push(M); out.tops.push(T.top);
   }
   out.perPixel = out.shaded / Math.max(1, out.crown); return out;
 }
@@ -27,7 +27,7 @@ export const sideOf = (f) => { const a = f.map(Math.abs), k = a[0] >= a[1] && a[
 export async function overdraw({ presets = OVERDRAW_PRESETS, a = {}, b = null, size = 384, sides = 8, draw: dr = {}, far = 1 } = {}) {
   const rows = []; for (const [tab, name] of presets) {
     await TABS[tab].ready?.(); const A = measure(TABS[tab].build(name, a), { size, sides, far }), r = { plant: name, 'fragments / crown px': +A.perPixel.toFixed(2) };
-    if (b) { const t = performance.now(), B = measure(TABS[tab].build(name, b), { size, sides, far, box: A.box, ...dr }); let x = 0, n = 0; A.masks.forEach((M, s) => { const N = B.masks[s]; for (let i = 0; i < M.length; i++) { n += M[i]; x += M[i] ^ N[i]; } }); Object.assign(r, { after: +(B.shaded / Math.max(1, A.crown)).toFixed(2), 'fragments %': +((B.shaded / Math.max(1, A.shaded) - 1) * 100).toFixed(1), 'outline changed %': +((x / n) * 100).toFixed(2), ms: Math.round(performance.now() - t) }); }
+    if (b) { const t = performance.now(), B = measure(TABS[tab].build(name, b), { size, sides, far, box: A.box, ...dr }); let x = 0, n = 0, w = 0; A.masks.forEach((M, s) => { const N = B.masks[s], P = A.tops[s], Q = B.tops[s]; for (let i = 0; i < M.length; i++) { n += M[i]; x += M[i] ^ N[i]; if (P[i] === 1 && Q[i] === 2) w++; } }); Object.assign(r, { after: +(B.shaded / Math.max(1, A.crown)).toFixed(2), 'fragments %': +((B.shaded / Math.max(1, A.shaded) - 1) * 100).toFixed(1), 'outline changed %': +((x / n) * 100).toFixed(2), 'wood laid bare %': +((w / n) * 100).toFixed(2), ms: Math.round(performance.now() - t) }); }
     rows.push(r); await new Promise((q) => setTimeout(q, 0));
   }
   console.table(rows); return rows;

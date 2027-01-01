@@ -1,6 +1,7 @@
 // Tree & foliage generation: space colonization or 3D L-system -> node graph -> tube mesh + leaf cards.
 // Wind data is baked per vertex as vec4 (see WIND_ENCODING).
 import { shrinkTree, creep, opening } from './growth.js';
+import { buriedCards, keepCards } from './crown.js';
 import { FRUIT_OF } from './fruit.js';
 import { sagLimbs } from './sag.js';
 import { agedTrunk, ageGirth, TRUNK_AGE } from './trunkage.js';
@@ -924,10 +925,17 @@ export function meshTree(nodes, p, lod = 0) {
   const leafOut = finish(leaves, realH);
   leafOut.cardStride = p.leafHang ? 4 : stride; if (strandOf.length) leafOut.strandOf = strandOf;
   const age = barkAge(barkOut, skeleton, pivots, tf); if (tAge > 0 && tAge < TRUNK_AGE) { const add = 0.9 * (1 - tAge / TRUNK_AGE); for (let i = 0; i < age.length; i++) age[i] = Math.max(age[i], add); } // a sapling's trunk still wears its smooth young bark
-  bakeColors(barkOut, leafOut, leafVar, p, realH, aoSamples, age, jointsAt);
+  const occOf = bakeColors(barkOut, leafOut, leafVar, p, realH, aoSamples, age, jointsAt);
   const fill = (p.leafHang ? 0 : p.leafFill ?? 0) * (lod === 0 ? 1 : lod === 1 ? 0.5 : 0);
-  const leavesF = fill > 0 ? Object.assign(interpolateLeaves(leafOut, fill, p.seed, gr?.g < 1 && gr.whole ? gr.whole(lod).leaves.position : null), { cardStride: stride }) : leafOut;
+  let leavesF = fill > 0 ? Object.assign(interpolateLeaves(leafOut, fill, p.seed, gr?.g < 1 && gr.whole ? (gr.whole(lod).full || gr.whole(lod).leaves).position : null), { cardStride: stride }) : leafOut;
   if (fill > 0) cards = Math.floor(leavesF.position.length / 3 / stride);
+  let buried = 0;
+  if (p.cullInner > 0 && !p.leafHang && leavesF.position.length) { // v40 cards nobody can see (core/crown.js). Colours are baked already, so the rest looks the same; a growing tree loses the cards its grown self loses
+    const n = leavesF.position.length / 12, W = gr && gr.g < 1 && gr.whole ? gr.whole(lod).kept : undefined; let keep = W?.length === n ? W : null;
+    if (W === undefined) { const occ = occOf ? Float32Array.from({ length: n }, (_, q) => occOf(leavesF.position, leavesF.normal, q)) : null; keep = buriedCards(leavesF, { amount: p.cullInner, mask: p.leafMask, occ, wood: barkOut }); }
+    if (gr?.keep) Object.assign(gr.keep, { kept: keep, full: leavesF });
+    if (keep) { leavesF = keepCards(leavesF, keep); buried = n - leavesF.position.length / 12; cards = leavesF.position.length / 12; }
+  }
   barkOut.extra = { bage: [age, 1] };
   if (p.canopy !== 'clumps' && p.canopy !== 'anime' && p.canopy !== 'puff') { // v25 true limb rotation: which two limbs carry each vertex, and how far out on them
     const pv = limbPivots(pivots, chains.map((c) => (c.parentNode >= 0 ? Math.max(finalR[c.parentNode] || 0, r[c.parentNode]) : 0)));
@@ -937,7 +945,7 @@ export function meshTree(nodes, p, lod = 0) {
   if (ivyOut && ivyOut.vcount) { ivy = finish(ivyOut, H); const n = ivy.position.length / 3, c = new Float32Array(n * 3), ir = makeRng(p.seed + 77); for (let q = 0; q < n / 4; q++) { const k = ir.range(0.72, 1.0), t = ir.signed() * 0.08; for (let v = 0; v < 4; v++) { const o = (q * 4 + v) * 3; c[o] = Math.min(1, k * (1 + t)); c[o + 1] = k; c[o + 2] = Math.min(1, k * (1 - t)); } } ivy.color = c; ivy.cardStride = 4; }
   return {
     bark: barkOut, leaves: leavesF, height: realH, crownCenter: cc, ivy, skeleton, pivots, cut, jointsAt, jointLog, woodBy, woodSeg,
-    stats: { nodes: nodes.length, chains: chainCount, barkTris: tris, joints: welded, leafCards: cards, leafTris: leaves.idx.n / 3 },
+    stats: { nodes: nodes.length, chains: chainCount, barkTris: tris, joints: welded, leafCards: cards, leafTris: leavesF.index.length / 3, buriedCards: buried },
   };
 }
 
@@ -1006,14 +1014,15 @@ function bakeColors(bark, leaves, leafVar, p, H, woodSamples = [], age = null, j
   const sm = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
   const lc = new Float32Array(L.length);
   // density AO: occluder samples = leaf cards + wood; evaluated once per card (at its centre, its own card excluded)
-  let field = null, cardOcc = null;
+  let field = null, cardOcc = null, occOf = null;
   const AOK = p.aoDensityK ?? 0.14;
   if (dens && woodSamples.length) {
     const LN = leaves.normal, nq = Math.floor(L.length / 12);
     const R = Math.max(0.5, Math.min(3, 0.3 * (has ? Math.max(...e) : H * 0.4)));
     field = occlusionField(woodSamples, R, Math.max(0.08, (p.leafSize ?? 0.3) * 0.6));
     cardOcc = new Float32Array(nq);
-    for (let q = 0; q < nq; q++) { const o = q * 12; let nx = 0, ny = 0, nz = 0; for (let v = 0; v < 4; v++) { nx += LN[o + v * 3]; ny += LN[o + v * 3 + 1]; nz += LN[o + v * 3 + 2]; } const l = Math.hypot(nx, ny, nz) || 1; cardOcc[q] = Math.exp(-AOK * field((L[o] + L[o + 3] + L[o + 6] + L[o + 9]) / 4, (L[o + 1] + L[o + 4] + L[o + 7] + L[o + 10]) / 4, (L[o + 2] + L[o + 5] + L[o + 8] + L[o + 11]) / 4, nx / l, ny / l, nz / l)); }
+    occOf = (L, LN, q) => { const o = q * 12; let nx = 0, ny = 0, nz = 0; for (let v = 0; v < 4; v++) { nx += LN[o + v * 3]; ny += LN[o + v * 3 + 1]; nz += LN[o + v * 3 + 2]; } const l = Math.hypot(nx, ny, nz) || 1; return Math.exp(-AOK * field((L[o] + L[o + 3] + L[o + 6] + L[o + 9]) / 4, (L[o + 1] + L[o + 4] + L[o + 7] + L[o + 10]) / 4, (L[o + 2] + L[o + 5] + L[o + 8] + L[o + 11]) / 4, nx / l, ny / l, nz / l)); };
+    for (let q = 0; q < nq; q++) cardOcc[q] = occOf(L, LN, q);
   }
   const S = leaves.strandOf; // a strand is shaded as one: its cards' mean, deeper at the top, brighter toward the hanging end
   if (S && cardOcc) { const sum = new Map(); S.forEach((s, q) => { const e2 = sum.get(s) || [0, 0]; e2[0] += cardOcc[q]; e2[1]++; sum.set(s, e2); }); S.forEach((s, q) => { const [a, m] = sum.get(s); cardOcc[q] = a / m; }); }
@@ -1058,7 +1067,7 @@ function bakeColors(bark, leaves, leafVar, p, H, woodSamples = [], age = null, j
     const D = bark.dark.verts; for (let i = 0; i < D.length; i += 2) { const v = D[i], k = 1 - 0.85 * D[i + 1]; bc[v * 3] *= k; bc[v * 3 + 1] *= k * 0.97; bc[v * 3 + 2] *= k * 0.95; }
     delete bark.dark;
   }
-  bark.color = bc;
+  bark.color = bc; return occOf; // how open a card stands (1 … 0)
 }
 
 export const TREE_PRESETS = {

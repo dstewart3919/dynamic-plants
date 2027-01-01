@@ -15,8 +15,8 @@ export function viewFrom(eye, at, fov, size) {
   const f = n(at.map((q, k) => q - eye[k])), r = n(x(f, Math.abs(f[1]) > 0.999 ? [1, 0, 0] : [0, 1, 0])), u = x(r, f); return { eye, f, r, u, k: size / 2 / Math.tan(fov / 2), size };
 }
 /** Draw into T = target(view). leaf: null for solid things (they only lay down depth), else { uv, mips, test, solid }.
- *  Adds to T.shaded (leaf fragments), T.leaf / T.solid (coverage masks). depthOnly: counts nothing and marks nothing. */
-export const target = (V) => ({ V, Z: new Float32Array(V.size * V.size), leaf: new Uint8Array(V.size * V.size), solid: new Uint8Array(V.size * V.size), layers: new Uint8Array(V.size * V.size), shaded: 0 });
+ *  Adds to T.shaded (leaf fragments), T.leaf / T.solid (coverage masks), T.top (what is seen: 1 leaf, 2 wood). depthOnly: counts nothing and marks nothing. */
+export const target = (V) => ({ V, Z: new Float32Array(V.size * V.size), leaf: new Uint8Array(V.size * V.size), solid: new Uint8Array(V.size * V.size), layers: new Uint8Array(V.size * V.size), top: new Uint8Array(V.size * V.size), shaded: 0 });
 export function draw(T, P, I, leaf = null, depthOnly = false) {
   const { V, Z } = T, S = V.size, n = P.length / 3, X = new Float32Array(n), Y = new Float32Array(n), Q = new Float32Array(n);
   for (let i = 0; i < n; i++) { const a = P[i * 3] - V.eye[0], b = P[i * 3 + 1] - V.eye[1], c = P[i * 3 + 2] - V.eye[2], w = a * V.f[0] + b * V.f[1] + c * V.f[2]; Q[i] = w > 0.01 ? 1 / w : 0; X[i] = S / 2 + (a * V.r[0] + b * V.r[1] + c * V.r[2]) * V.k * Q[i]; Y[i] = S / 2 - (a * V.u[0] + b * V.u[1] + c * V.u[2]) * V.k * Q[i]; }
@@ -29,7 +29,7 @@ export function draw(T, P, I, leaf = null, depthOnly = false) {
       const q = (wa * Q[a] + wb * Q[b] + wc * Q[c]) / D, i = y * S + x, on = q > Z[i]; let hit = true;
       if (m) { const k = 1 / (q * D), ia = wa * Q[a] * k, ib = wb * Q[b] * k, ic = wc * Q[c] * k; if (on || !T.leaf[i]) hit = sample(m, ia * U[a * 2] + ib * U[b * 2] + ic * U[c * 2], ia * U[a * 2 + 1] + ib * U[b * 2 + 1] + ic * U[c * 2 + 1]) > leaf.test * 255; else hit = false; }
       if (leaf) { if (on && !depthOnly) { T.shaded++; if (T.layers[i] < 255) T.layers[i]++; } if (hit && !depthOnly) T.leaf[i] = 1; } else if (!depthOnly) T.solid[i] = 1;
-      if (on && hit) Z[i] = q;
+      if (on && hit) { Z[i] = q; T.top[i] = leaf ? 1 : 2; }
     }
   }
   return T;

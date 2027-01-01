@@ -44,4 +44,14 @@ await __foundry.overdraw({ presets: [['bushes', 'Hazel']], size: 1100 });   // o
 
 It counts fragments. It cannot tell you milliseconds on a real phone.
 
+**`cullInner` (0–1): drop buried leaves.** Removes cards that sit deep in a dense crown, are hardly ever in front, and whose pixels other leaves cover. Thin crowns and hanging strands are left alone: of the eight test plants only the whorled spruce changes (26% fewer fragments, outline 0.4%, wood laid bare 0.9%). It needs `leafMask`, a small picture of what is painted in the leaf atlas.
+
+```js
+import { leafMask } from './js/core/crown.js';
+const mask = leafMask(alpha, W);          // alpha: one byte per texel of the W × W leaf atlas, top row first
+const tree = generateTree({ ...preset, cullInner: 1, leafMask: mask });   // tree.stats.buriedCards: how many went
+```
+
+![cullInner](docs/cheaper-leaves/cull.png)
+
 Bark and grass-ground textures use the per-texel method from [Parallax Texture Generator](https://github.com/dstewart3919/dstewart3919.github.io); several techniques are re-implemented from [SmartCoreScene1](https://github.com/SamG-Coder/SmartCoreScene1) (MIT). Weber & Penn branching is written from the 1995 paper; joined limbs follow the method of Modular Tree's manifold mesher; density AO and branching roots follow MTree. These are re-implementations: no GPL code is included. The Alien tab runs AstrobotanyJS itself (MIT), bundled unmodified from one commit with its licence notices in `js/vendor/astrobotany.min.js`.
