@@ -265,7 +265,7 @@ function buildOne(raw, kind, live = null) {
     p.detail = 1;
     for (let it = 0; it < 4; it++) { const m = meshTree(nodes, p, 0), t = (m.bark?.index.length || 0) / 3 + (m.leaves?.index.length || 0) / 3; if (Math.abs(t / p.triBudget - 1) < 0.06) break; const d = Math.max(0.25, Math.min(2, p.detail * Math.pow(p.triBudget / Math.max(1, t), 0.9))); if (d === p.detail) break; p.detail = d; }
   }
-  if (p.cullInner > 0 && !palm && mats.leaf?.map) p.leafMask = maskFor(mats.leaf.map.image); // v40
+  if ((p.cullInner > 0 || p.shadowMesh) && mats.leaf?.map) p.leafMask = maskFor(mats.leaf.map.image); // v40
   let whole = null; if (live) live.detail = p.detail; if (!palm && (G < 0.999 || live)) { ({ nodes, p } = growStage(nodes, p, G, !!live, live?.memo)); if (G < 0.999) whole = p.grow.whole; }
   const m0 = grow(0);
   for (const k of ['bark', 'leaf', 'puff']) setWindHeight(mats[k], m0.height);
@@ -312,7 +312,7 @@ function buildOne(raw, kind, live = null) {
   let shadowMemo = null;
   const shadowParts = () => (shadowMemo ??= (() => { mats.trim = p.trimCards !== false; const m = grow(2); return flat(withTr(clumpy ? treeParts(m, mats, canopy, null, p.barkInside, clumpsAt(2)) : canopy === 'puff' ? treeParts(m, mats, 'puff', puffFor(false, 0.35), p.barkInside) : treeParts(m, mats, canopy, null, p.barkInside), 2)); })());
   return {
-    height: m0.height, shadowParts: palm ? null : shadowParts,
+    shadow: m0.shadow || null, height: m0.height, shadowParts: palm ? null : shadowParts,
     name: slug(p.preset), kind, lods: [lod0], crown, // crown: SmartCore self-shade ellipsoid (exported in manifest.json)
     skeleton: palm ? null : m0.skeleton, pivots: palm ? null : m0.pivots, leaves0: m0.leaves, seed: p.seed, shadowProxy: palm ? null : shadowProxy,
     info: { generator: palm ? 'palm (trunk + fronds)' : p.mode === 'ls' ? 'L-system' : p.mode === 'rec' ? `recursive branching (EZ-Tree model)${p.trunk?.form && p.trunk.form !== 'none' ? ` + ${p.trunk.form} trunk` : ''}` : p.mode === 'whorl' ? 'whorled spruce (SmartCore model)' : p.mode === 'wp' ? `Weber & Penn (1995), ${nodes.wpLeaf.cards} leaf-card budget, side-branch detail ${nodes.wpLeaf.detail}` : 'space colonization', trellis: tr || undefined, season, params: p.grow || p.leafMask ? { ...p, grow: undefined, leafMask: undefined } : p, stats: m0.stats },

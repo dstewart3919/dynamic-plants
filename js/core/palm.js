@@ -1,6 +1,7 @@
 // Palms: curved ringed trunk + a crown of fronds (rachis + paired leaflet cards), optional fruit cluster.
 // Output matches meshTree(): { bark, leaves (cardStride 4), height, crownCenter, stats }.
 import { leafOrders } from './crown.js';
+import { shadowOf } from './leafshadow.js';
 import { makeRng, v3, Buf } from './rng.js';
 import { MeshB } from './mesh.js';
 import { bunch } from './produce.js';
@@ -85,7 +86,7 @@ export function generatePalm(p, lod = 0) {
   const fruit = nf ? FM.finish() : null; if (fruit) for (let i = 0; i < fruit.position.length / 3; i++) fruit.wind[i * 4 + 3] = Math.min(1, (Math.max(0, fruit.position[i * 3 + 1]) / (H * 1.15)) ** 2);
   const b = done(bark, H * 1.15), l = done(leaves, H * 1.15);
   l.cardStride = 4; if (p.leafOrder) l.leafOrder = leafOrders(l); // v40
-  return { hang, fruit, bark: b, leaves: l, height: H + 0.3 * (p.frondLen ?? 2.5), crownCenter: cc, stats: { nodes: fronds, chains: fronds + 1, barkTris: b.index.length / 3, leafCards: cards, leafTris: l.index.length / 3 } };
+  return { ...(p.shadowMesh ? { shadow: shadowOf(l, p, () => b) } : {}), hang, fruit, bark: b, leaves: l, height: H + 0.3 * (p.frondLen ?? 2.5), crownCenter: cc, stats: { nodes: fronds, chains: fronds + 1, barkTris: b.index.length / 3, leafCards: cards, leafTris: l.index.length / 3 } };
 }
 
 const PB = { mode: 'palm', leafStyle: 'palm', barkStyle: 'palm', leafHue: 108, leaves: true, crossedCards: false, ao: 0.6, canopy: 'cards', puffLod: false };
