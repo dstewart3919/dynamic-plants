@@ -77,8 +77,21 @@ It shades 50–68% fewer shadow fragments (palm: 20%) with 32–51% of the area 
 
 ![shadow](docs/cheaper-leaves/shadow.png)
 
+**`solidLeaves`: broad leaves as real geometry at LOD0.** The painted leaves of each card, cut out and lying exactly where the card does. Nothing is see-through, so draw them without alpha test or `discard`. Returns `null` for needles, small leaves and palm leaflets, where it would cost more than it saves.
+
+```js
+import { cellReport, solidLeaves } from './js/core/solidleaf.js';
+const leaves = solidLeaves(tree.leaves, alpha, W) || trimmedCards;   // from the untrimmed cards; leaves.solid is true
+cellReport(alpha, W);      // [{ painted: 0.17, cut: 0.39 }, …] per atlas cell: what is leaf, and what the trimmed card covers
+```
+
+Hazel, salal, azalea, holly and the rounded shrub shade 43–59% fewer fragments. They take 25–50 times the triangles (37,000–123,000 a plant), so it is for plants that fill the screen. Close up the outline differs by 0.8–2%, mostly because a card loses thin leaf edges to its smaller mip levels. In the tool: `solidLeaves: true`.
+
+![solid leaves](docs/cheaper-leaves/solid.png)
+
 **Tried and not kept**
 
 - *Inner occluder* (a closed mesh in the heart of the crown, drawn to depth first): most crowns are only about two leaves deep, and 14–60% of the mesh showed through the gaps. On the one crown that hid it, the whorled spruce, it saved 2–7%.
+- *Tighter cards*: eight corners, pointing inwards where that helps, save only 6% of the fragments. About 40 corners save 23%, but graphics cards shade in blocks of 2 × 2 pixels per triangle, and counted that way the small triangles make the tree 11–35% dearer at forest distance.
 
 Bark and grass-ground textures use the per-texel method from [Parallax Texture Generator](https://github.com/dstewart3919/dstewart3919.github.io); several techniques are re-implemented from [SmartCoreScene1](https://github.com/SamG-Coder/SmartCoreScene1) (MIT). Weber & Penn branching is written from the 1995 paper; joined limbs follow the method of Modular Tree's manifold mesher; density AO and branching roots follow MTree. These are re-implementations: no GPL code is included. The Alien tab runs AstrobotanyJS itself (MIT), bundled unmodified from one commit with its licence notices in `js/vendor/astrobotany.min.js`.

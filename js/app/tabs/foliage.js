@@ -12,7 +12,7 @@ const impostorOf = (p, parts) => (p.impostorType === 'octa' ? bakeOctaImpostor(p
 import { renderPanel, windSection, regenIfStale, refill } from '../panels.js';
 import { WP_SHAPES } from '../../core/weberpenn.js';
 import { LEAF_SHAPES } from '../../core/procleaf.js';
-import { trimCards } from '../cardtrim.js';
+import { solidCards, trimCards } from '../cardtrim.js';
 import { weather } from '../weather.js';
 import { hangParts } from '../produce.js';
 import { FRUITS, fruitInSeason, growFruit } from '../../core/fruit.js';
@@ -159,7 +159,7 @@ function fitTo(from, to, g) {
 const masks = new WeakMap();
 const maskFor = (c) => { if (!masks.has(c)) { const W = c.width, D = c.getContext('2d').getImageData(0, 0, W, W).data, A = new Uint8Array(W * W); for (let i = 0; i < A.length; i++) A[i] = D[i * 4 + 3]; masks.set(c, leafMask(A, W)); } return masks.get(c); };
 function treeParts(m, mats, canopy = 'cards', puffGeom = null, inside = false, clumps = null) {
-  const trim = (g) => (mats.trim === false || g.strandOf ? g : trimCards(g, mats.leaf.map.image)); // v24: cards cut to the painted leaf
+  const trim = (g) => (mats.trim === false || g.strandOf ? g : (mats.solid && g === m.leaves && solidCards(g, mats.leaf.map.image)) || trimCards(g, mats.leaf.map.image)); // v24: cards cut to the painted leaf (v40: or the leaves themselves)
   const bunches = m.hang?.length ? [{ name: 'fruit_stalks', geom: m.fruit, materials: fruitStalks(m.height), role: 'fruit', uvMode: 'none' }, ...hangParts(m.ripeness ? m.hang.map((it) => (it.ripe === true ? { ...it, ripe: m.ripeness } : it)) : m.hang, m.hang.length > 60 ? 3 : m.hang.length > 24 ? 2 : 1, m.height, { body: 1 }).map((q, i) => ({ ...q, name: `nuts${i || ''}` }))] : []; // v37 palms
   const parts = [...bunches, { name: 'bark', geom: inside ? flipWinding(m.bark) : m.bark, materials: m.animeBark ? barkAnime() : mats.bark, role: 'bark', uvMode: 'none' }];
   if (m.ivy) parts.push({ name: 'ivy', geom: m.ivy, materials: ivyMaterial(m.ivyHue).mat, role: 'cards', uvMode: 'none' });
@@ -259,7 +259,7 @@ function buildOne(raw, kind, live = null) {
   if (p.leafHang && !palm) { atlas.strand = { w: p.strandWidth ?? 0.36, l: p.strandCell ?? 0.8, shoots: p.strandShoots ?? 3 }; atlas.res = 2; } // v26 hanging shoots
   else if (p.branch?.on) { atlas.branch = { leaves: p.branch.leaves, twigs: p.branch.twigs }; atlas.res = 2; if (p.leafHues) atlas.hueOffsets ??= p.leafHues; } // leafy branch cards (1024² atlas); leafHues: a mix of leaf colours
   else if (p.sprig?.n > 0) atlas.sprig = p.sprig; // Arbor-style sprig cards
-  const mats = treeMaterials(p, atlas); mats.trim = p.trimCards !== false;
+  const mats = treeMaterials(p, atlas); mats.trim = p.trimCards !== false; mats.solid = !!p.solidLeaves; // v40
   const grow = (lod) => { const m = palm ? generatePalm(p, lod) : meshTree(nodes, p, lod); if (palm) m.ripeness = p.ripeness; if (m.ivy) m.ivyHue = p.ivy?.hue ?? 118; if (p.canopy === 'anime') { m.bark = paintAnime(m.bark, { base: ANIME_BARK(p), shadowShift: 20, lightShift: 6, sat: 1, shadow: 0.5, bright: 1.05, heightK: 0.15 }); m.animeBark = true; } return m; };
   if (live?.detail) p.detail = live.detail; else if (!palm && p.triBudget > 0) { // fit `detail` to the triangle budget (bark + leaf cards at full detail)
     p.detail = 1;
@@ -291,7 +291,7 @@ function buildOne(raw, kind, live = null) {
   if (tr && !treeMats.trellis) { treeMats.trellis = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 }); treeMats.trellis.name = 'trellis'; }
   const withTr = (parts, lod) => (tr ? [...parts, { name: 'trellis', geom: trellisMesh(tr, lod), materials: treeMats.trellis, role: 'bark', uvMode: 'none' }] : parts);
   const flat = (parts) => (p.flatShade ? parts.map((q) => (q.role === 'bark' || q.role === 'puff' ? { ...q, geom: flatShade(q.geom) } : q)) : parts); // v19 low-poly look
-  const seasonAt = ((((raw.seasonT ?? 2) + (raw.seasonOffset ?? 0)) % 4) + 4) % 4, lod0 = withFruit(flat(withTr(treeParts(m0, mats, canopy, canopy === 'puff' ? puffFor(false, 1) : null, p.barkInside, c0), 0)), m0, p, 0, seasonAt);
+  const seasonAt = ((((raw.seasonT ?? 2) + (raw.seasonOffset ?? 0)) % 4) + 4) % 4, lod0 = withFruit(flat(withTr(treeParts(m0, mats, canopy, canopy === 'puff' ? puffFor(false, 1) : null, p.barkInside, c0), 0)), m0, p, 0, seasonAt); mats.solid = false;
   const lodParts = (i) => (p.impostor && i === 3 ? lodParts0(i) : flat(withTr(lodParts0(i), i)));
   const lodParts0 = (i) => {
     if (p.impostor && i === 3) return impostorOf(p, lod0.filter((q) => q.name !== 'trellis'));

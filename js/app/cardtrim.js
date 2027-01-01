@@ -3,10 +3,13 @@
 // in it (4–6 corners), and every card is swapped for that shape: same picture, far fewer wasted pixels.
 import { leafOrders } from '../core/crown.js';
 import { cellOutlines as outlinesOf } from '../core/leafoutline.js';
+import { solidLeaves } from '../core/solidleaf.js';
 
 const cache = new WeakMap(); // atlas canvas → its cells' outlines
 const alphaOf = (canvas) => { const W = canvas.width, D = canvas.getContext('2d').getImageData(0, 0, W, W).data, A = new Uint8Array(W * W); for (let i = 0; i < A.length; i++) A[i] = D[i * 4 + 3]; return A; };
 const cellOutlines = (canvas) => { if (!cache.has(canvas)) cache.set(canvas, outlinesOf(alphaOf(canvas), canvas.width)); return cache.get(canvas); };
+/** v40 leaves as solid shapes (big leaves only), else null. */
+export const solidCards = (g, canvas) => solidLeaves(g, alphaOf(canvas), canvas.width);
 /** Cards (4 vertices each: base left, base right, tip left, tip right) → the cells' outlines. Every attribute is interpolated. */
 export function trimCards(g, canvas) {
   const n = g.position.length / 3; if (!g.uv || n % 4 || g.index.length !== (n / 4) * 6) return g; // not plain cards
