@@ -710,8 +710,8 @@ function folStage(tab, g) {
   return buildFoliage({ ...P, growth: g, grove: null }, tab === 'bushes' ? 'bush' : 'tree', cycle);
 }
 export const dropCycle = () => { cycle = null; };
-export const treesTab = { regen: regenTree, stage: (g) => folStage('trees', g), keep: folKeep('trees'), panel: (B) => { treeP = FOL.trees; panelFoliage(B); }, presets: () => TREE_NAMES, build: (name) => buildFoliage(folParams('trees', name), 'tree') };
-export const bushesTab = { regen: regenTree, stage: (g) => folStage('bushes', g), keep: folKeep('bushes'), panel: (B) => { treeP = FOL.bushes; panelFoliage(B); }, presets: () => BUSH_PRESETS, build: (name) => buildFoliage(folParams('bushes', name), 'bush') };
+export const treesTab = { regen: regenTree, stage: (g) => folStage('trees', g), keep: folKeep('trees'), panel: (B) => { treeP = FOL.trees; panelFoliage(B); }, presets: () => TREE_NAMES, build: (name, over) => buildFoliage({ ...folParams('trees', name), ...over }, 'tree') };
+export const bushesTab = { regen: regenTree, stage: (g) => folStage('bushes', g), keep: folKeep('bushes'), panel: (B) => { treeP = FOL.bushes; panelFoliage(B); }, presets: () => BUSH_PRESETS, build: (name, over) => buildFoliage({ ...folParams('bushes', name), ...over }, 'bush') };
 
 // v24 stress test (speed panel): a forest of the current tree, seen from its edge at eye height; 0 = back to one tree
 export function stressForest(n) {
