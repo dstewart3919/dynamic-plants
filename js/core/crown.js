@@ -46,3 +46,17 @@ export function keepCards(g, keep) {
   const out = { ...g, index: new g.index.constructor(ids.length * 6), cardStride: 4 }; ids.forEach((q, i) => { for (let k = 0; k < 6; k++) out.index[i * 6 + k] = g.index[q * 6 + k] - q * 4 + i * 4; });
   for (const [k, A] of Object.entries(g)) if (k !== 'index' && ArrayBuffer.isView(A) && A.length % nv === 0) out[k] = cut(A); if (g.extra) out.extra = Object.fromEntries(Object.entries(g.extra).map(([k, [A, z]]) => [k, [cut(A), z]])); return out;
 }
+/** Which card (connected group of triangles) each triangle belongs to. → { of: Int32Array per triangle, n } */
+export function cardGroups(g) {
+  const nv = g.position.length / 3, f = new Int32Array(nv), root = (i) => { while (f[i] !== i) i = f[i] = f[f[i]]; return i; }, I = g.index, of = new Int32Array(I.length / 3), ids = new Map(); for (let i = 0; i < nv; i++) f[i] = i;
+  for (let t = 0; t < I.length; t += 3) { const a = root(I[t]); f[root(I[t + 1])] = a; f[root(I[t + 2])] = a; }
+  for (let t = 0; t < of.length; t++) { const a = root(I[t * 3]); let k = ids.get(a); if (k === undefined) ids.set(a, (k = ids.size)); of[t] = k; } return { of, n: ids.size };
+}
+/** Six index lists of the same triangles, nearest card first for a camera on the +x, −x, +y, −y, +z, −z side of the tree
+ *  (turn the camera into the tree's own space first). Early depth testing then rejects most of what lies behind. */
+export function leafOrders(g) {
+  const { of, n } = cardGroups(g), I = g.index, P = g.position, c = new Float64Array(n * 3), m = new Uint32Array(n), start = new Uint32Array(n + 1), tris = new Uint32Array(of.length), T = P.length / 3 < 65536 ? Uint16Array : Uint32Array;
+  for (let t = 0; t < of.length; t++) { const q = of[t]; m[q]++; for (let e = 0; e < 3; e++) for (let k = 0; k < 3; k++) c[q * 3 + k] += P[I[t * 3 + e] * 3 + k]; }
+  for (let q = 0; q < n; q++) { start[q + 1] = start[q] + m[q]; for (let k = 0; k < 3; k++) c[q * 3 + k] /= 3 * m[q]; } const at = start.slice(); for (let t = 0; t < of.length; t++) tris[at[of[t]]++] = t;
+  return [0, 1, 2].flatMap((k) => [-1, 1].map((s) => { const L = Array.from({ length: n }, (_, q) => q).sort((a, b) => s * (c[a * 3 + k] - c[b * 3 + k]) || a - b), out = new T(I.length); let o = 0; for (const q of L) for (let j = start[q]; j < start[q + 1]; j++) for (let e = 0; e < 3; e++) out[o++] = I[tris[j] * 3 + e]; return out; }));
+}

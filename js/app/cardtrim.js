@@ -1,6 +1,8 @@
 // Leaf cards cut close to the painted leaf (v24). A card is a rectangle whose transparent corners the graphics card
 // still has to shade, layer behind layer in a dense crown. Each atlas cell gets the convex outline of what is painted
 // in it (4–6 corners), and every card is swapped for that shape: same picture, far fewer wasted pixels.
+import { leafOrders } from '../core/crown.js';
+
 const cache = new WeakMap(); // atlas canvas → 4 cell outlines
 const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
 const area = (P) => { let s = 0; for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length]; s += a[0] * b[1] - a[1] * b[0]; } return s / 2; };
@@ -66,6 +68,7 @@ export function trimCards(g, canvas) {
   for (let i = 0; i < N; i++) { const o = src[i] * 3, G = g.position, s = w[i * 4 + 1] + w[i * 4 + 3], t = w[i * 4 + 2] + w[i * 4 + 3], a = [0, 1, 2].map((k) => G[o + 3 + k] - G[o + k]), b = [0, 1, 2].map((k) => G[o + 6 + k] - G[o + k]);
     let nx = a[1] * b[2] - a[2] * b[1], ny = a[2] * b[0] - a[0] * b[2], nz = a[0] * b[1] - a[1] * b[0]; const l = Math.hypot(nx, ny, nz) || 1, sg = nx * g.normal[o] + ny * g.normal[o + 1] + nz * g.normal[o + 2] < 0 ? -1 : 1, W = Math.hypot(...a), H = Math.hypot(...b), d = (sg / l) * (cup * W * (2 * s - 1) ** 2 - bend * H * t * t); nx *= d; ny *= d; nz *= d;
     PP[i * 3] += nx; PP[i * 3 + 1] += ny; PP[i * 3 + 2] += nz; }
+  if (g.leafOrder) out.leafOrder = leafOrders(out); // v40 the lists point at the trimmed corners now
   const NN = out.normal; for (let i = 0; i < NN.length; i += 3) { const l = Math.hypot(NN[i], NN[i + 1], NN[i + 2]) || 1; NN[i] /= l; NN[i + 1] /= l; NN[i + 2] /= l; }
   return out;
 }
