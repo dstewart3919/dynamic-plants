@@ -3,6 +3,7 @@
 import { shrinkTree, creep, opening } from './growth.js';
 import { buriedCards, keepCards, leafOrders } from './crown.js';
 import { shadowOf } from './leafshadow.js';
+import { packMesh } from './packverts.js';
 import { FRUIT_OF } from './fruit.js';
 import { sagLimbs } from './sag.js';
 import { agedTrunk, ageGirth, TRUNK_AGE } from './trunkage.js';
@@ -947,6 +948,7 @@ export function meshTree(nodes, p, lod = 0) {
   if (ivyOut && ivyOut.vcount) { ivy = finish(ivyOut, H); const n = ivy.position.length / 3, c = new Float32Array(n * 3), ir = makeRng(p.seed + 77); for (let q = 0; q < n / 4; q++) { const k = ir.range(0.72, 1.0), t = ir.signed() * 0.08; for (let v = 0; v < 4; v++) { const o = (q * 4 + v) * 3; c[o] = Math.min(1, k * (1 + t)); c[o + 1] = k; c[o + 2] = Math.min(1, k * (1 - t)); } } ivy.color = c; ivy.cardStride = 4; }
   return {
     ...(p.shadowMesh && !(gr?.live && gr.g < 1) ? { shadow: shadowOf(leavesF, p, () => (lod < 1 ? meshTree(nodes, { ...p, leaves: false, shadowMesh: false, cullInner: 0, weldLimbs: false, ivy: null, roots: 0 }, 1).bark : barkOut)) } : {}), // v40 for the sun's shadow pass only
+    ...(p.packed ? { packed: { bark: packMesh(barkOut), leaves: leavesF.index.length ? packMesh(leavesF) : null } } : {}), // v40
     bark: barkOut, leaves: leavesF, height: realH, crownCenter: cc, ivy, skeleton, pivots, cut, jointsAt, jointLog, woodBy, woodSeg,
     stats: { nodes: nodes.length, chains: chainCount, barkTris: tris, joints: welded, leafCards: cards, leafTris: leavesF.index.length / 3, buriedCards: buried },
   };
