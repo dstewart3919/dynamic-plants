@@ -932,7 +932,7 @@ export function meshTree(nodes, p, lod = 0) {
   let buried = 0;
   if (p.cullInner > 0 && !p.leafHang && leavesF.position.length) { // v40 cards nobody can see (core/crown.js). Colours are baked already, so the rest looks the same; a growing tree loses the cards its grown self loses
     const n = leavesF.position.length / 12, W = gr && gr.g < 1 && gr.whole ? gr.whole(lod).kept : undefined; let keep = W?.length === n ? W : null;
-    if (W === undefined) { const occ = occOf ? Float32Array.from({ length: n }, (_, q) => occOf(leavesF.position, leavesF.normal, q)) : null; keep = buriedCards(leavesF, { amount: p.cullInner, mask: p.leafMask, occ, wood: barkOut.position }); }
+    if (W === undefined) { const occ = occOf ? Float32Array.from({ length: n }, (_, q) => occOf(leavesF.position, leavesF.normal, q)) : null; keep = buriedCards(leavesF, { amount: p.cullInner, mask: p.leafMask, occ, wood: barkOut }); }
     if (gr?.keep) Object.assign(gr.keep, { kept: keep, full: leavesF });
     if (keep) { leavesF = keepCards(leavesF, keep); buried = n - leavesF.position.length / 12; cards = leavesF.position.length / 12; }
   }
