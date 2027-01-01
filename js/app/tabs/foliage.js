@@ -12,6 +12,7 @@ const impostorOf = (p, parts) => (p.impostorType === 'octa' ? bakeOctaImpostor(p
 import { renderPanel, windSection, regenIfStale, refill } from '../panels.js';
 import { WP_SHAPES } from '../../core/weberpenn.js';
 import { LEAF_SHAPES } from '../../core/procleaf.js';
+import { coverageMips } from '../../core/alphamips.js';
 import { solidCards, trimCards } from '../cardtrim.js';
 import { weather } from '../weather.js';
 import { hangParts } from '../produce.js';
@@ -157,6 +158,8 @@ function fitTo(from, to, g) {
   return (q) => { if (!q) return q; const P = new Float32Array(q.position); for (let i = 0; i < P.length; i++) P[i] = c1[i % 3] + (P[i] - c0[i % 3]) * s[i % 3]; return { ...q, position: P }; };
 }
 const masks = new WeakMap();
+// v40 mip levels that keep the leaves' cover (core/alphamips.js), on or off
+function keepCover(m, on) { const t = m.map; if (!!t.mipmaps.length === on) return; t.mipmaps = on ? coverageMips(t.image.getContext('2d').getImageData(0, 0, t.image.width, t.image.width).data, t.image.width, { test: m.alphaTest }).map((l) => new ImageData(new Uint8ClampedArray(l.data), l.width, l.height)) : []; t.generateMipmaps = !on; t.dispose(); t.needsUpdate = true; }
 const maskFor = (c) => { if (!masks.has(c)) { const W = c.width, D = c.getContext('2d').getImageData(0, 0, W, W).data, A = new Uint8Array(W * W); for (let i = 0; i < A.length; i++) A[i] = D[i * 4 + 3]; masks.set(c, leafMask(A, W)); } return masks.get(c); };
 function treeParts(m, mats, canopy = 'cards', puffGeom = null, inside = false, clumps = null) {
   const trim = (g) => (mats.trim === false || g.strandOf ? g : (mats.solid && g === m.leaves && solidCards(g, mats.leaf.map.image)) || trimCards(g, mats.leaf.map.image)); // v24: cards cut to the painted leaf (v40: or the leaves themselves)
@@ -259,7 +262,7 @@ function buildOne(raw, kind, live = null) {
   if (p.leafHang && !palm) { atlas.strand = { w: p.strandWidth ?? 0.36, l: p.strandCell ?? 0.8, shoots: p.strandShoots ?? 3 }; atlas.res = 2; } // v26 hanging shoots
   else if (p.branch?.on) { atlas.branch = { leaves: p.branch.leaves, twigs: p.branch.twigs }; atlas.res = 2; if (p.leafHues) atlas.hueOffsets ??= p.leafHues; } // leafy branch cards (1024² atlas); leafHues: a mix of leaf colours
   else if (p.sprig?.n > 0) atlas.sprig = p.sprig; // Arbor-style sprig cards
-  const mats = treeMaterials(p, atlas); mats.trim = p.trimCards !== false; mats.solid = !!p.solidLeaves; // v40
+  const mats = treeMaterials(p, atlas); mats.trim = p.trimCards !== false; mats.solid = !!p.solidLeaves; if (mats.leaf?.map) keepCover(mats.leaf, !!p.alphaMips); // v40
   const grow = (lod) => { const m = palm ? generatePalm(p, lod) : meshTree(nodes, p, lod); if (palm) m.ripeness = p.ripeness; if (m.ivy) m.ivyHue = p.ivy?.hue ?? 118; if (p.canopy === 'anime') { m.bark = paintAnime(m.bark, { base: ANIME_BARK(p), shadowShift: 20, lightShift: 6, sat: 1, shadow: 0.5, bright: 1.05, heightK: 0.15 }); m.animeBark = true; } return m; };
   if (live?.detail) p.detail = live.detail; else if (!palm && p.triBudget > 0) { // fit `detail` to the triangle budget (bark + leaf cards at full detail)
     p.detail = 1;
