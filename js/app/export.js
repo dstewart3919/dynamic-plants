@@ -13,13 +13,15 @@ import { packGLB } from './packglb.js';
 import { canCut } from './destruct.js';
 import { chopExport } from './chopexport.js';
 import { packOpt, buildPack, openPack } from './pack.js';
+import { makeRig, riggedScene, dynamicWind, UNREAL_TXT } from './rig.js';
+import { cutCards } from './leafcut.js';
 import { makeZip } from '../core/zip.js';
 import { WIND_ENCODING } from '../core/tree.js';
 import { collisionFor, pivotData, unityWindColors } from './collision.js';
 import { png16rgba, png8rgba } from '../core/png.js';
 
 export { savePack };
-export const opt = { chopSets: 0, chopFine: 1, limbPivots: true, closeUp: false, packed: false, texSize: 0, jpeg: false, windLoop: false, loopSeconds: 4, exportName: '', colorData: 'ao', splitLods: false, bakePatch: true, collision: 'capsules', colLevel: 1, colMinR: 0.04, colMax: 24, foliageCol: 'none', shadowProxy: true, pivotPainter: false };
+export const opt = { skeleton: false, bones: 128, realLeaves: false, chopSets: 0, chopFine: 1, limbPivots: true, closeUp: false, packed: false, texSize: 0, jpeg: false, windLoop: false, loopSeconds: 4, exportName: '', colorData: 'ao', splitLods: false, bakePatch: true, collision: 'capsules', colLevel: 1, colMinR: 0.04, colMax: 24, foliageCol: 'none', shadowProxy: true, pivotPainter: false };
 let downloads = null;
 try { window.claude?.use?.('downloads').then((d) => { downloads = d; }).catch(() => {}); } catch { /* not in Claude */ }
 // plain copy for GLTFExporter: no shader patches, no preview-only userData (it would land in glTF extras).
@@ -62,6 +64,17 @@ function parallaxMaterials(a) {
   const mats = new Set();
   for (const p of [...a.lods.flat(), ...(a.ground ? [a.ground] : [])]) for (const m of [].concat(p.materials)) if (m?.userData?.pom) mats.add(m);
   return [...mats];
+}
+// v39: the near tree for Unreal's newer foliage path: skinned to bones and / or with its leaves cut out as geometry
+function engineTree(a, name) {
+  const solid = new Map(), parts = a.lods[0].map((p) => {
+    const plain = p.name === 'leaves' ? a.leaves0 : p.geom, mat = [].concat(p.materials)[0], cut = opt.realLeaves && p.role === 'cards' ? cutCards(plain, mat.map?.image) : null, q = cut ? { ...p, geom: cut } : p;
+    let m = exportMaterial(p.materials); if (cut) { if (!solid.has(m)) { const c = m.clone(); c.alphaTest = 0; c.transparent = false; c.name = `${m.name}_solid`; solid.set(m, c); } m = solid.get(m); }
+    const geo = toGeometry({ position: q.geom.position, normal: q.geom.normal, uv: q.geom.uv, color: q.geom.color, index: q.geom.index }, { full: true }), mesh = new THREE.Mesh(geo, m); mesh.name = `${name}_${p.name}`; return { name: p.name, role: p.role, geom: q.geom, mesh, cut: !!cut };
+  });
+  const tris = parts.reduce((s, p) => s + p.geom.index.length / 3, 0), rig = opt.skeleton ? makeRig(a.pivots, a.height, +opt.bones || 128) : null; let scene;
+  if (rig) scene = riggedScene(name, rig, parts); else { scene = new THREE.Group(); scene.name = name; scene.add(...parts.map((p) => p.mesh)); }
+  return { scene, rig, tris, cut: parts.filter((p) => p.cut).map((p) => p.name) };
 }
 const toGLB = (obj) => new Promise((res, rej) => new GLTFExporter().parse(obj, (r) => { const d = new Uint8Array(r); res(opt.packed ? packGLB(d) : d); }, rej, { binary: true, animations: obj.animations || [], maxTextureSize: +opt.texSize || Infinity }));
 // v20 baked wind loop (after AstrobotanyJS's exporter): our wind replayed on the CPU (windPoseCPU) and stored as one
@@ -192,6 +205,11 @@ export async function exportAsset() {
       files.push({ name: `${name}_shadow.glb`, data: await glbOf(g) });
       manifest.shadowProxy = { file: `${name}_shadow.glb`, tris: trisOf(sp), note: 'A cheap stand-in that only casts shadows: place it with the tree and set it to shadows-only (Unity: Cast Shadows = Shadows Only; Unreal: Hidden In Game + Cast Hidden Shadow; Godot: Cast Shadow = Shadows Only). Turn shadow casting off on the real LODs.' };
     }
+    if (a.pivots && (opt.skeleton || opt.realLeaves)) {
+      const E = engineTree(a, name), f = `${name}_${E.rig ? 'skeletal' : 'nanite'}.glb`; files.push({ name: f, data: await glbOf(E.scene) }, { name: 'UNREAL.txt', data: UNREAL_TXT(name, !!E.rig, opt.realLeaves) });
+      manifest.engineTree = { file: f, tris: E.tris, leavesCutOut: E.cut, ...(E.rig ? { bones: E.rig.bones.length, clip: 'Sway', dynamicWind: 'dynamic_wind.json', hierarchy: E.rig.bones.map((b) => ({ name: b.name, parent: b.parent, group: b.group, position: b.pos.map((x) => +x.toFixed(4)) })) } : {}), note: 'The near tree only (no LODs). See UNREAL.txt.' };
+      if (E.rig) files.push({ name: 'dynamic_wind.json', data: JSON.stringify(dynamicWind(E.rig), null, 1) });
+    }
     if (a.pp) {
       const P = a.pp;
       files.push({ name: `textures/${name}_pp_position.png`, data: png16rgba(P.pos16, P.W, P.H) }, { name: `textures/${name}_pp_xvector.png`, data: png8rgba(P.x8, P.W, P.H) });
@@ -228,6 +246,9 @@ export function openExport() {
     B.text('Most collision shapes (cheaper physics)', opt, 'colMax');
     B.select('Foliage collision', opt, 'foliageCol', [['none', 'None (walk-through)'], ['hull', 'One convex hull'], ['spheres', 'Spheres per leaf clump']]);
     if (canCut(a)) { B.select('Chop sets: pre-cut pieces with collision', opt, 'chopSets', [[0, 'None'], [1, '1'], [3, '3 different ways'], [5, '5 different ways']]); B.select('Chop pieces', opt, 'chopFine', [[0.5, 'Few, large'], [1, 'Normal'], [2, 'Many, small']]); }
+    B.check('Skeleton: bones for trunk and limbs (Unreal Dynamic Wind, Unity, Godot, Blender)', opt, 'skeleton');
+    B.select('Most bones', opt, 'bones', [[64, '64 (phones)'], [128, '128'], [256, '256 (big trees)']]);
+    B.check('Real leaves instead of cards (Unreal Nanite; very large)', opt, 'realLeaves');
     B.check('Shadow proxy (_shadow.glb)', opt, 'shadowProxy');
     B.check('Pivot Painter wind data (TEXCOORD_1 + textures)', opt, 'pivotPainter');
   }
