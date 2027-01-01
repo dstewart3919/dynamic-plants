@@ -54,4 +54,19 @@ const tree = generateTree({ ...preset, cullInner: 1, leafMask: mask });   // tre
 
 ![cullInner](docs/cheaper-leaves/cull.png)
 
+**`leafOrder: true`: near leaves first.** Adds `leaves.leafOrder`, six index lists with the same triangles in a different order: nearest first for a camera on the +x, −x, +y, −y, +z, −z side of the tree. Depth testing then rejects much of what lies behind: 16–53% fewer fragments, 33% on average, same picture. `trimCards` sorts the lists again for the trimmed cards.
+
+```js
+const tree = generateTree({ ...preset, leafOrder: true });
+// v: from the tree to the camera, in the tree's own space
+const a = v.map(Math.abs), k = a[0] >= a[1] && a[0] >= a[2] ? 0 : a[1] >= a[2] ? 1 : 2;
+drawLeaves(tree.leaves.leafOrder[k * 2 + (v[k] < 0 ? 1 : 0)]);   // one index buffer per list
+```
+
+![layers shaded](docs/cheaper-leaves/layers.png)
+
+**Tried and not kept**
+
+- *Inner occluder* (a closed mesh in the heart of the crown, drawn to depth first): most crowns are only about two leaves deep, and 14–60% of the mesh showed through the gaps. On the one crown that hid it, the whorled spruce, it saved 2–7%.
+
 Bark and grass-ground textures use the per-texel method from [Parallax Texture Generator](https://github.com/dstewart3919/dstewart3919.github.io); several techniques are re-implemented from [SmartCoreScene1](https://github.com/SamG-Coder/SmartCoreScene1) (MIT). Weber & Penn branching is written from the 1995 paper; joined limbs follow the method of Modular Tree's manifold mesher; density AO and branching roots follow MTree. These are re-implementations: no GPL code is included. The Alien tab runs AstrobotanyJS itself (MIT), bundled unmodified from one commit with its licence notices in `js/vendor/astrobotany.min.js`.
