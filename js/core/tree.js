@@ -1,7 +1,7 @@
 // Tree & foliage generation: space colonization or 3D L-system -> node graph -> tube mesh + leaf cards.
 // Wind data is baked per vertex as vec4 (see WIND_ENCODING).
 import { shrinkTree, creep, opening } from './growth.js';
-import { buriedCards, keepCards } from './crown.js';
+import { buriedCards, keepCards, leafOrders } from './crown.js';
 import { FRUIT_OF } from './fruit.js';
 import { sagLimbs } from './sag.js';
 import { agedTrunk, ageGirth, TRUNK_AGE } from './trunkage.js';
@@ -941,6 +941,7 @@ export function meshTree(nodes, p, lod = 0) {
     const pv = limbPivots(pivots, chains.map((c) => (c.parentNode >= 0 ? Math.max(finalR[c.parentNode] || 0, r[c.parentNode]) : 0)));
     Object.assign(barkOut.extra, pv(barkOut, 0)); leavesF.extra = pv(leavesF, 4);
   }
+  if (p.leafOrder && leavesF.index.length) leavesF.leafOrder = leafOrders(leavesF); // v40 near cards first, six ways
   let ivy = null;
   if (ivyOut && ivyOut.vcount) { ivy = finish(ivyOut, H); const n = ivy.position.length / 3, c = new Float32Array(n * 3), ir = makeRng(p.seed + 77); for (let q = 0; q < n / 4; q++) { const k = ir.range(0.72, 1.0), t = ir.signed() * 0.08; for (let v = 0; v < 4; v++) { const o = (q * 4 + v) * 3; c[o] = Math.min(1, k * (1 + t)); c[o + 1] = k; c[o + 2] = Math.min(1, k * (1 - t)); } } ivy.color = c; ivy.cardStride = 4; }
   return {

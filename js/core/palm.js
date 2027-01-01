@@ -1,5 +1,6 @@
 // Palms: curved ringed trunk + a crown of fronds (rachis + paired leaflet cards), optional fruit cluster.
 // Output matches meshTree(): { bark, leaves (cardStride 4), height, crownCenter, stats }.
+import { leafOrders } from './crown.js';
 import { makeRng, v3, Buf } from './rng.js';
 import { MeshB } from './mesh.js';
 import { bunch } from './produce.js';
@@ -83,7 +84,7 @@ export function generatePalm(p, lod = 0) {
   if (nf) for (let k = 0; k < nb; k++) { const a = k * GOLD + 0.6, out = v3.norm([Math.cos(a), 0.15, Math.sin(a)]), at = v3.add(top, v3.add(v3.mul(out, (p.trunkRadius ?? 0.16) * (p.topRatio ?? 0.65) * 0.7), [0, 0.02 - 0.05 * (k % 2), 0])), ripeB = r2() < (p.fruitRipe ?? 0.35), B = bunch(dates ? 'strands' : 'palm', type, Math.max(1, Math.round(nf / nb)), at, L, p.seed * 13 + k, out); B.draw(FM, Math.min(1, lod) || (dates ? 1 : 0), { g: 0.35, ph: 0 }); for (const it of B.items) hang.push({ ...it, type: ripeB && p.fruitRipeType ? p.fruitRipeType : type, ripe: dates ? r2() < 0.8 : true, g: 0.35, ph: 0 }); }
   const fruit = nf ? FM.finish() : null; if (fruit) for (let i = 0; i < fruit.position.length / 3; i++) fruit.wind[i * 4 + 3] = Math.min(1, (Math.max(0, fruit.position[i * 3 + 1]) / (H * 1.15)) ** 2);
   const b = done(bark, H * 1.15), l = done(leaves, H * 1.15);
-  l.cardStride = 4;
+  l.cardStride = 4; if (p.leafOrder) l.leafOrder = leafOrders(l); // v40
   return { hang, fruit, bark: b, leaves: l, height: H + 0.3 * (p.frondLen ?? 2.5), crownCenter: cc, stats: { nodes: fronds, chains: fronds + 1, barkTris: b.index.length / 3, leafCards: cards, leafTris: l.index.length / 3 } };
 }
 
