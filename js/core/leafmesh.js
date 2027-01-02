@@ -82,7 +82,7 @@ function cutBlade(M, o, C) {
  * of the inner quads left out — fenestrated leaves; needs cols ≥ 5), tears (0–1: share of rows notched to the midrib).
  */
 export function blade(M, o) {
-  const { base, len, spec, droop = 0, fold = 0.2, ruffle = 0, twist = 0, width = 1, c0, c1 = c0, vein = null, edge = null, r = 0.8, g0 = 0.3, g1 = 1, ph = 0, holes = 0, tears = 0 } = o; let { cols = 3, rows = 8 } = o; if (M.skin && rows >= 8) rows = Math.round(rows * (ruffle > 0.05 ? 1.6 : 1.2)); // v45 a wavy edge needs a few rows to each wave
+  const { base, len, spec, droop = 0, fold = 0.2, ruffle = 0, twist = 0, width = 1, c0, c1 = c0, vein = null, edge = null, r = 0.8, g0 = 0.3, g1 = 1, ph = 0, holes = 0, tears = 0 } = o; let { cols = 3, rows = 8 } = o; if (M.skin && rows >= 8) rows = Math.round(rows * (ruffle > 0.05 ? 1.3 : 1.1)); const waves = (M.skin ? 5.6 : 9) * Math.PI; // v46 fewer, broader waves: a wavy edge needs a few rows to each wave
   const XS = M.skin && cols >= 5 && !(holes > 0) ? (edge ? [-1, -0.84, 0, 0.84, 1] : vein ? [-1, -0.12, 0, 0.12, 1] : null) : null; if (XS) cols = XS.length; // the midrib's colour stays on the midrib
   const prof = leafProfile(spec, rows), ids = [];
   let t = v3.norm(o.T), n = v3.sub(o.N, v3.mul(t, v3.dot(o.N, t))); n = v3.len(n) < 1e-6 ? v3.perp(t) : v3.norm(n);
@@ -95,7 +95,7 @@ export function blade(M, o) {
     const torn = tears > 0 && i > 1 && i < rows - 2 && hash(i, 9) < tears ? 0.45 : 1;
     for (let j = 0; j < cols; j++) {
       const u = XS ? XS[j] : cols === 1 ? 0 : (j / (cols - 1)) * 2 - 1, au = Math.abs(u), w = (u < 0 ? prof[i][0] : prof[i][1]) * len * width * (au > 0.9 ? torn : 1);
-      const lift = au * w * fold + ruffle * w * Math.pow(au, 1.5) * Math.sin(f * 9 * Math.PI + ph * 10 + u * 2.1);
+      const lift = au * w * fold + ruffle * w * Math.pow(au, 1.5) * Math.sin(f * waves + ph * 10 + u * 2.1);
       const cc = au < 0.01 && vein ? (M.skin && (!XS || edge) ? mixc(col, vein, 0.35) : vein) : edge && au > 0.9 ? mixc(col, edge, 0.55) : scalec(col, 0.92 + 0.12 * au);
       row.push(M.v(v3.add(v3.add(p, v3.mul(S, u * w)), v3.mul(nn, lift)), cc, r, lerp(g0, g1, f), ph, f, 0.5 + u * 0.5));
     }

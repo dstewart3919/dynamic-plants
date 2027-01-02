@@ -4,15 +4,22 @@ import { leafOrders } from '../core/crown.js';
 
 // limb pivots only steer the sway: half floats are plenty and halve what the graphics card has to read
 function halfAttr(a, size) { const o = new Uint16Array(a.length); for (let i = 0; i < a.length; i++) o[i] = THREE.DataUtils.toHalfFloat(a[i]); return new THREE.Float16BufferAttribute(o, size); }
+// v46 the live view reads 36 bytes a corner instead of 60: directions in 8 bits, places on the picture, colours and wind in 16. Positions stay floats,
+// so nothing trembles close up. Numbers outside 0 … 1 (bark that repeats) stay floats too. Exports and the close-up level ask for `full`.
+const unit = (a) => { for (let i = 0; i < a.length; i++) if (!(a[i] >= 0 && a[i] <= 1)) return false; return true; };
+const attr = (a, size) => { if (!unit(a)) return new THREE.BufferAttribute(a, size); const w = size === 3 ? 4 : size, n = a.length / size, o = new Uint16Array(n * w); for (let v = 0; v < n; v++) { for (let k = 0; k < size; k++) o[v * w + k] = Math.round(a[v * size + k] * 65535); if (w > size) o[v * w + 3] = 65535; } return new THREE.BufferAttribute(o, w, true); };
+const dirs = (a) => { const n = a.length / 3, o = new Int8Array(n * 4); for (let v = 0; v < n; v++) for (let k = 0; k < 3; k++) o[v * 4 + k] = Math.round(Math.max(-1, Math.min(1, a[v * 3 + k])) * 127); return new THREE.BufferAttribute(o, 4, true); };
+const short = (I, n) => (I instanceof Uint32Array && n < 65536 ? Uint16Array.from(I) : I);
 export function toGeometry(g, { windAsColor = false, full = false } = {}) {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(g.position, 3));
-  if (g.normal) geo.setAttribute('normal', new THREE.BufferAttribute(g.normal, 3));
-  if (g.uv) geo.setAttribute('uv', new THREE.BufferAttribute(g.uv, 2));
-  if (g.wind) { geo.setAttribute('wind', new THREE.BufferAttribute(g.wind, 4)); if (windAsColor) geo.setAttribute('color', new THREE.BufferAttribute(g.wind.slice(), 4)); }
-  if (g.color && !(windAsColor && g.wind)) geo.setAttribute('color', new THREE.BufferAttribute(g.color, g.colorSize || 3));
+  const put = full ? (a, size) => new THREE.BufferAttribute(a, size) : attr;
+  if (g.normal) geo.setAttribute('normal', full ? put(g.normal, 3) : dirs(g.normal));
+  if (g.uv) geo.setAttribute('uv', put(g.uv, 2));
+  if (g.wind) { geo.setAttribute('wind', put(g.wind, 4)); if (windAsColor) geo.setAttribute('color', new THREE.BufferAttribute(g.wind.slice(), 4)); }
+  if (g.color && !(windAsColor && g.wind)) geo.setAttribute('color', put(g.color, g.colorSize || 3));
   if (g.extra) for (const [k, [arr, size]] of Object.entries(g.extra)) geo.setAttribute(k, (k.startsWith('piv') || k === 'leafc') && !full ? halfAttr(arr, size) : new THREE.BufferAttribute(arr, size)); // v20: e.g. the alien tab's glow
-  if (g.index) geo.setIndex(new THREE.BufferAttribute(g.index, 1));
+  if (g.index) geo.setIndex(new THREE.BufferAttribute(full ? g.index : short(g.index, g.position.length / 3), 1));
   if (!g.normal) geo.computeVertexNormals();
   if (g.groups) for (const gr of g.groups) geo.addGroup(gr.start, gr.count, gr.materialIndex);
   geo.computeBoundingSphere();
@@ -25,7 +32,7 @@ export const ordersOf = (g) => (g.leafOrder ??= leafOrders(g));
 const eye = new THREE.Vector3();
 /** One mesh: all six lists in its index, the right one picked just before it is drawn. */
 export function nearFirst(mesh, g) {
-  const L = ordersOf(g), n = g.index.length, all = new L[0].constructor(n * 6); L.forEach((o, k) => all.set(o, k * n)); const G = mesh.geometry, c = G.boundingSphere.center, prev = mesh.onBeforeRender; G.setDrawRange(0, n); G.setIndex(new THREE.BufferAttribute(all, 1));
+  const L = ordersOf(g), n = g.index.length, all = new (g.position.length / 3 < 65536 ? Uint16Array : L[0].constructor)(n * 6); L.forEach((o, k) => all.set(o, k * n)); const G = mesh.geometry, c = G.boundingSphere.center, prev = mesh.onBeforeRender; G.setDrawRange(0, n); G.setIndex(new THREE.BufferAttribute(all, 1));
   mesh.onBeforeRender = (r, s, cam, ...rest) => { eye.setFromMatrixPosition(cam.matrixWorld); mesh.worldToLocal(eye).sub(c); G.setDrawRange(sideOf(eye.x, eye.y, eye.z) * n, n); prev?.call(mesh, r, s, cam, ...rest); };
 }
 export const triCount = (g) => (g.index ? g.index.length : g.position.length / 3) / 3;

@@ -38,6 +38,7 @@ Procedural plants for game worlds, in the browser (three.js r160, no build step)
 - Leaves built as real geometry (Ferns, Moss, Crops, Tropical, Climbers, Leaves) have smooth normals worked out from each leaf's curve, and a painted sheet per kind of leaf: colour, normal, height, shade, roughness and light-through, with true veins for that leaf shape.
 - Wavy leaves have more rows near the camera, so their edges are no longer jagged. Far versions are as light as before.
 - The maps are in the GLB and as PNGs in `textures/`.
+- The live view keeps plant shapes in 8- and 16-bit numbers where that is enough (36 bytes a corner instead of 60; positions stay 32-bit). Exports are unchanged.
 - Parallax (as on bark) was tried on leaves and petals and left out: 2.5 to 3 times the drawing time for almost the same picture.
 
 ## Close-up level

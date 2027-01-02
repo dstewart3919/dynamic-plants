@@ -299,7 +299,7 @@ export function farMaterial(mat) {
   if (!mat?.isMeshStandardMaterial || !mat.userData.windAmp || mat.name === 'impostor' || !(mat.normalMap || mat.userData.pom)) return mat;
   let f = mat.userData.far;
   if (!f) {
-    f = new THREE.MeshStandardMaterial({ vertexColors: mat.vertexColors, alphaTest: mat.alphaTest, side: mat.side, roughness: mat.roughness, metalness: mat.metalness }); f.name = mat.name; f.defines = { ...f.defines, WIND_FAR: '' };
+    f = new THREE.MeshStandardMaterial({ vertexColors: mat.vertexColors, alphaTest: mat.alphaTest, side: mat.side, roughness: mat.userData.sheet ? 0.6 : mat.roughness, metalness: mat.metalness }); f.name = mat.name; f.defines = { ...f.defines, WIND_FAR: '' };
     for (const k of ['windAmp', 'windBody', 'windPivot']) f.userData[k] = mat.userData[k];
     f.map = mat.map; windify(f, 1, false, !!mat.userData.foliage); f.userData.depthMat = mat.userData.depthMat;
     if (mat.userData.pom) { const prev = f.onBeforeCompile, key = f.customProgramCacheKey; // young limbs: the average bark colour, as near
