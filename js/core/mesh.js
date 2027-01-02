@@ -41,9 +41,10 @@ export function fillZeroNormals(N, I) {
 }
 
 export class MeshB {
-  constructor() { this.pos = []; this.col = []; this.wind = []; this.idx = []; this.lc = []; }
+  constructor() { this.pos = []; this.col = []; this.wind = []; this.idx = []; this.lc = []; this.grids = []; }
   v(p, c, r, g, ph, along, across) { if (along !== undefined) this.lc.push(this.pos.length / 3, along, across); this.pos.push(p[0], p[1], p[2]); this.col.push(c[0], c[1], c[2]); this.wind.push(r, g, ph, 0); return this.pos.length / 3 - 1; }
-  grid(rows, cols, at) { // at(i, j) -> vertex index; emits quads (both windings handled by DoubleSide)
+  sheet(rows, cols, tip = 0) { if (rows + tip > 1 && cols > 1) this.grids.push(this.idx.length, rows, cols, tip, this.k || 0); } // v43 the next (rows − 1)(cols − 1) quads (and with `tip` the fan that closes them) form a surface: the close-up level resamples it (core/fine.js)
+  grid(rows, cols, at) { this.sheet(rows, cols); // at(i, j) -> vertex index; emits quads (both windings handled by DoubleSide)
     for (let i = 0; i < rows - 1; i++) for (let j = 0; j < cols - 1; j++) {
       const a = at(i, j), b = at(i, j + 1), c = at(i + 1, j), d = at(i + 1, j + 1);
       this.idx.push(a, b, c, b, d, c);
@@ -64,8 +65,9 @@ export class MeshB {
       const l = Math.hypot(N[i * 3], N[i * 3 + 1], N[i * 3 + 2]) || 1; N[i * 3] /= l; N[i * 3 + 1] /= l; N[i * 3 + 2] /= l;
       const h = Math.max(0, P[i * 3 + 1]) / H; W[i * 4 + 3] = Math.min(1, h * h);
     }
+    for (const [i, n] of this.given || []) { N[i * 3] = n[0]; N[i * 3 + 1] = n[1]; N[i * 3 + 2] = n[2]; } // normals a generator worked out itself
     const lc = new Float32Array((P.length / 3) * 2).fill(-1); for (let i = 0; i < this.lc.length; i += 3) { lc[this.lc[i] * 2] = this.lc[i + 1]; lc[this.lc[i] * 2 + 1] = this.lc[i + 2]; } // v28 where on its leaf a vertex sits
-    return { position: P, normal: N, color: new Float32Array(this.col), wind: W, index: I, height: H, ...(this.lc.length ? { extra: { leafc: [lc, 2] } } : {}) };
+    return { position: P, normal: N, color: new Float32Array(this.col), wind: W, index: I, height: H, grids: new Int32Array(this.grids), ...(this.lc.length ? { extra: { leafc: [lc, 2] } } : {}) };
   }
 }
 
@@ -81,5 +83,5 @@ export function tube(M, pts, rads, segs, col, gFn, ph) {
     for (let j = 0; j <= segs; j++) { const a = (j / segs) * Math.PI * 2; row.push(M.v(v3.add(pts[i], v3.mul(v3.add(v3.mul(N, Math.cos(a)), v3.mul(B, Math.sin(a))), rads[i])), scalec(col, 0.9 + 0.2 * (i / n)), 0.33, gFn(i / (n - 1)), ph)); }
     rows.push(row);
   }
-  M.grid(n, segs + 1, (i, j) => rows[i][j]);
+  const was = M.k; if (was !== undefined) M.k = 3; M.grid(n, segs + 1, (i, j) => rows[i][j]); M.k = was;
 }

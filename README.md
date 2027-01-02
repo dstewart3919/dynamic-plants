@@ -5,7 +5,8 @@ Procedural plants for game worlds, in the browser (three.js r160, no build step)
 - **Trees & Bushes:** space colonization, 3D L-systems, recursive (EZ-Tree-style), whorled and Weber & Penn (1995) branching with 20 species; palms, succulents and ivy walls. A random tree genome, age and a season slider; stumps and fallen logs as props. Thick trunks (ancient, baobab, buttress, gnarled), limbs joined into their parent as one surface, dead branches, branching surface roots, hollows and climbing ivy. Canopies as leaf cards (painted or procedural leaves with grown veins), leafy branch cards, clumped shells, anime-painted clumps or a puffed canopy; 16 bark styles with parallax relief (full-resolution bark baked in a Web Worker). Grove preview of many trees of one preset.
 - **Flowers, Grass, Underwater:** variant meshes scattered as instances, with an optional anime colour look. Grass has Bezier blades, Voronoi clumps, tussocks and an optional textured ground plane with ground-cover layers. The Underwater tab previews plants in FFT ocean water from [sea-state-ocean](https://github.com/dstewart3919/sea-state-ocean): caustics, absorption, haze, Snell's window, sand and marine snow (preview only). Underwater plants and flowers can glow (bioluminescence, exported as `_GLOW`).
 - **Alien:** 473 families of alien plants (trees, corals, blooms, fungi, floaters and stranger things) from [AstrobotanyJS](https://github.com/AdamJSturrock/AstrobotanyJS) by Adam Sturrock (MIT), bundled unmodified in `js/vendor/` and loaded when the tab opens. Pick a family and seed, or a planet that chooses the species and colours it for its star; life stage from sprout to mossy relic; glow; its own living motion (breathing, beating, waves) or our wind. Export adds `<name>_alive.glb`, that motion baked into a looping animation.
-- **Ferns, Mushrooms, Moss, Crops, Tropical, Climbers, Leaves:** 112 species with leaves as real geometry. Design a leaf once on the Leaves tab and use it on trees, bushes and the other plants.
+- **Mushrooms:** 48 species on the ground, a log, a stump or a trunk. Real gills, teeth and ridges up close and painted ones further away, pores, rings, sacks, net skirts, pitted morels, shelves, cups, corals and lion's mane. Painted skins with relief and a wet shine, light through thin caps, and an age slider from closed button to old, split cap; each one in a group has its own age.
+- **Ferns, Moss, Crops, Tropical, Climbers, Leaves:** 111 species with leaves as real geometry. Design a leaf once on the Leaves tab and use it on trees, bushes and the other plants.
 - **Close up:** sharper leaves, parallax between them, veins, twigs and fine bark fade in as you zoom, painted in the background so the zoom stays smooth. Double-tap to fly to a point.
 - **Performance:** a triangle budget, leaf cards trimmed to the leaf, light shadows, simpler shading for far trees, and forests of up to 500 trees that pick their own detail. The Speed button measures a frame.
 - **Produce:** 62 single fruits, vegetables, nuts and cones plus bunches, close up: painted skins with parallax, hairs and fibres when you zoom right in, and an inside that shows when cut. Chop into halves, slices, wedges, sticks or dice, or draw your own cuts. Crops, trees, palms and vines carry the same fruit; a detailed one takes over as you come near, and it can be knocked loose. Export adds ready-cut pieces and pictures of the inside.
@@ -19,6 +20,48 @@ Procedural plants for game worlds, in the browser (three.js r160, no build step)
 - **LODs:** each level regenerates the plant at lower detail; the last level is a 4-card or octahedral impostor, or tuft cards. Auto LOD previews distance switching with a dithered cross-fade.
 - **Export:** a `.zip` with GLB (all LODs, optionally with our wind baked into a seamless blend-shape loop that any engine plays), optional per-LOD GLBs, collision capsules and hull, a shadow proxy, Pivot Painter-style wind data, `instances.json`, a merged patch, a sprite sheet, and parallax texture sets (albedo, OpenGL normal, 16-bit height, AO, roughness) plus leaf normal/translucency maps, shader snippets and a `manifest.json`. Materials are shared across LODs.
 - **More exports:** chop sets (pre-cut pieces with collision, mass and break points in `chop.json`) and a species pack (several species sharing one leaf sheet and bark set).
+
+## Flowers: smooth shading and textures
+
+![Twelve of the thirty flowers](docs/flowers/textured-flowers.png)
+
+- All 30 flowers are lit with true smooth normals, worked out from each petal's curve, and big petals have round edges.
+- Each flower has one painted texture sheet: colour, normal, height, shade (AO), roughness and light-through. It covers petals, leaves, stem, centre and pollen, with its own markings (poppy blotch, pansy whiskers, lily spots, iris veins, crocus stripes).
+- The sheet is made on the phone or computer, not downloaded: a small one at once, the full 1024 px one a moment later from a background worker. The panel section "Petal and leaf textures" has sliders for veins, creases, roughness, spots, stripes and the rest.
+- One material and one draw call per variant, as before. Flowers far away use fewer triangles and no relief.
+- Export: the GLB holds colour, normal and packed (shade, roughness) maps; each map is also a PNG in `textures/`, listed in `manifest.json`.
+
+## Leaves: smooth shading and textures
+
+![Monstera, banana, fern, corn, caladium, strawberry, calathea and ivy close up](docs/leaves/textured-leaves.png)
+
+- Leaves built as real geometry (Ferns, Moss, Crops, Tropical, Climbers, Leaves) have smooth normals worked out from each leaf's curve, and a painted sheet per kind of leaf: colour, normal, height, shade, roughness and light-through, with true veins for that leaf shape.
+- Wavy leaves have more rows near the camera, so their edges are no longer jagged. Far versions are as light as before.
+- The maps are in the GLB and as PNGs in `textures/`.
+- The live view keeps plant shapes in 8- and 16-bit numbers where that is enough (36 bytes a corner instead of 60; positions stay 32-bit). Exports are unchanged.
+- Parallax (as on bark) was tried on leaves and petals and left out: 2.5 to 3 times the drawing time for almost the same picture.
+
+## Close-up level
+Come within about 30 cm of a flower, fern, crop or grass and the plants beside the camera are rebuilt: smooth petals and leaves, veins, folds, cells and pores, real hairs and pollen. Leaves and petals on tree and bush cards get the same skin. Keep zooming past the closest and super zoom takes over, down to atoms; zoom out and it all comes back the same way.
+
+![A poppy, a lily and a strawberry leaf from 30 cm to 1 mm](docs/close-up/petals-and-leaves.png)
+
+- It is loaded when you get there and dropped when you leave. From further away the picture, draw calls, shaders and textures are exactly those of a build without it, and its code is not even fetched.
+- Only the one to three plants beside the camera are ever rebuilt (up to 70,000 triangles each), in the worker, and they grow out of the plain ones, so nothing jumps.
+- The air stills as you come close, so what you look at holds still. A scale bar shows how close you are.
+- Off switch: Trees → "Close-up detail". It is for viewing; exports are unchanged.
+- Files: `js/core/fine.js` (smooth geometry, hairs; no three.js), `js/app/microglsl.js` (the surface), `js/app/macro.js` (what is near, swapping in and out).
+
+## Super zoom
+Press **🔬 Super zoom** and tap a leaf, the bark, a petal, a fruit, a stem, a cut or a mushroom. The camera flies up to that spot and keeps going: veins, skin cells, chloroplasts, proteins, chlorophyll, single atoms, the space inside an atom, and out into your plant again. Pinch, scroll, drag, double-tap or use the slider; **Back** or Esc returns to the plant.
+
+![From an oak leaf to the inside of an atom](docs/super-zoom/leaf-to-atom.png)
+
+- The dive starts from a photo of the spot you tapped, so the plant's own colours and veins are what you go into.
+- Nothing below that is a picture. Each level is worked out per pixel when it comes into view, so it stays sharp at any depth.
+- Worlds: leaf, grass blade or needle, stem, turning leaf, petal, fruit skin, bark, cut wood (slice the tree first), seaweed, mushroom, lichen. Corals are not in it yet.
+- It is fetched only when the button is pressed, and the 3D view is not drawn while it is open. It is a viewer: nothing of it goes into an export.
+- The method comes from the team's Infinite Zoom System. Files: `js/app/superzoom.js`, `js/app/superzoomworlds.js`.
 
 ## Layout
 
@@ -117,5 +160,6 @@ About 95 pixels tall, the conifer keeps 86% of its crown instead of 5%, the will
 
 - *Inner occluder* (a closed mesh in the heart of the crown, drawn to depth first): most crowns are only about two leaves deep, and 14–60% of the mesh showed through the gaps. On the one crown that hid it, the whorled spruce, it saved 2–7%.
 - *Tighter cards*: eight corners, pointing inwards where that helps, save only 6% of the fragments. About 40 corners save 23%, but graphics cards shade in blocks of 2 × 2 pixels per triangle, and counted that way the small triangles make the tree 11–35% dearer at forest distance.
+- *Grouping leaves into bigger cards* (3, 6 or 12 cards baked into one): between 21% fewer and 38% more fragments, and the outline changes by 15–63%, because a big card has more empty space than the small ones it replaces. Two crossed cards per group keep the crown full but shade up to 96% more. What works is drawing near leaves first, which the tool now does itself, for single trees and in forests.
 
 Bark and grass-ground textures use the per-texel method from [Parallax Texture Generator](https://github.com/dstewart3919/dstewart3919.github.io); several techniques are re-implemented from [SmartCoreScene1](https://github.com/SamG-Coder/SmartCoreScene1) (MIT). Weber & Penn branching is written from the 1995 paper; joined limbs follow the method of Modular Tree's manifold mesher; density AO and branching roots follow MTree. These are re-implementations: no GPL code is included. The Alien tab runs AstrobotanyJS itself (MIT), bundled unmodified from one commit with its licence notices in `js/vendor/astrobotany.min.js`.

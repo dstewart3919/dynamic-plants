@@ -54,7 +54,7 @@ function sceneFor(a, lodIdx) {
   const looped = root.children.flatMap((g) => g.children).filter((m) => m.morphTargetInfluences?.length);
   if (looped.length) root.animations = [loopClip(looped)];
   if (a.ground) { // one ground plane shared by every LOD
-    const mesh = new THREE.Mesh(toGeometry(a.ground.geom), exportMaterial(a.ground.materials)); mesh.name = `${a.name}_ground`; root.add(mesh);
+    const mesh = new THREE.Mesh(toGeometry(a.ground.geom, { full: true }), exportMaterial(a.ground.materials)); mesh.name = `${a.name}_ground`; root.add(mesh);
   }
   return root;
 }
@@ -125,7 +125,7 @@ export async function exportAsset() {
     const lodIdx = a.lods.map((_, i) => i);
     a.pp = opt.pivotPainter && a.pivots ? pivotData(a.pivots) : null;
     loopBaked = false;
-    await Promise.all(parallaxMaterials(a).map((m) => m.userData.pom.ready).filter(Boolean)); // the full-size skins and bark, before anything is written
+    await Promise.all([...parallaxMaterials(a).map((m) => m.userData.pom.ready), ...a.lods.flat().flatMap((p) => [].concat(p.materials)).map((m) => m?.userData?.sheet?.ready)].filter(Boolean)); // the full-size skins and bark, before anything is written
     const files = [{ name: `${name}.glb`, data: await glbOf(sceneFor({ ...a, name }, lodIdx)) }];
     if (a.extraFiles) try { files.push(...await a.extraFiles(name)); } catch (e) { console.error(e); toast(`Extra export files skipped: ${e.message}`, true); } // v20: e.g. the alien tab's _alive.glb
     if (opt.splitLods && lodIdx.length > 1) for (const i of lodIdx) files.push({ name: `${name}_LOD${i}.glb`, data: await glbOf(sceneFor({ ...a, name }, [i])) });
@@ -151,12 +151,17 @@ export async function exportAsset() {
       const inst = { units: 'metres', up: '+Y', variants: byVariant(a.lods[0]).map(([p, ...more], k) => ({ index: k, nodes: lodIdx.map((i) => `${name}_${p.name}_LOD${i}`), ...(more.length ? { fruit: more.map((q) => ({ name: q.name, nodes: lodIdx.filter((i) => a.lods[i].some((z) => z.name === q.name)).map((i) => `${name}_${q.name}_LOD${i}`) })) } : {}), ...p.variant })), ...(a.tile ? { tile: a.tile } : {}), instances: a.flowers.instances.map((it) => ({ variant: it.variant, position: [+it.x.toFixed(4), 0, +it.z.toFixed(4)], rotationY: +it.yaw.toFixed(4), scale: +it.scale.toFixed(4), tint: it.tint.map((c) => +c.toFixed(3)) })) };
       files.push({ name: 'instances.json', data: JSON.stringify(inst, null, 1) });
       if (opt.bakePatch) {
-        const mesh = new THREE.Group(); mesh.name = `${name}_patch`; for (const m of new Set(a.lods[0].filter((p) => p.instances).map((p) => p.materials))) { const q = new THREE.Mesh(toGeometry(bakePatch({ lods: [a.lods[0].filter((p) => p.materials === m && p.instances)] }, 0), { windAsColor: false }), exportMaterial(m)); q.name = `${name}_patch_${m.name}`; mesh.add(q); }
+        const mesh = new THREE.Group(); mesh.name = `${name}_patch`; for (const m of new Set(a.lods[0].filter((p) => p.instances).map((p) => p.materials))) { const q = new THREE.Mesh(toGeometry(bakePatch({ lods: [a.lods[0].filter((p) => p.materials === m && p.instances)] }, 0), { full: true }), exportMaterial(m)); q.name = `${name}_patch_${m.name}`; mesh.add(q); }
         files.push({ name: `${name}_patch.glb`, data: await glbOf(mesh) });
       }
     }
     const pom = parallaxMaterials(a);
     await Promise.all(pom.map((m) => m.userData.pom.ready).filter(Boolean)); // full-resolution bark (worker) before writing
+    const skins = new Set(); for (const p of a.lods.flat()) for (const m of [].concat(p.materials)) if (m?.userData?.sheet) skins.add(m);
+    if (skins.size) { // v44 flowers: the same maps as files (colour, normal and the packed map are also inside the GLB)
+      manifest.textures = [];
+      for (const m of skins) { const S = m.userData.sheet.maps, f = (k) => `textures/${name}_${m.name}_${k}.png`, all = { albedo: S.albedo, normal_gl: S.normal, roughness: S.roughness, ao: S.ao, height: S.height, packed: S.orm }; for (const [k, c] of Object.entries(all)) files.push({ name: f(k), data: await pngOf(c) }); manifest.textures.push({ material: m.name, size: [S.W, S.H], ...Object.fromEntries(Object.keys(all).map((k) => [k, f(k)])), note: 'albedo multiplies COLOR_0. packed: R = shade (AO), G = roughness, B = light that comes through (use as thickness-inverse / transmission mask)' }); }
+    }
     if (pom.length) {
       manifest.parallax = [];
       for (const m of pom) {

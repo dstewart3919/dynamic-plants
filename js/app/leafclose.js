@@ -10,6 +10,7 @@ import * as THREE from 'three';
 import { windU } from './shading.js';
 import { camera, renderer, assetRoot, frameHooks } from './viewport.js';
 import { leafAtlasCanvas } from '../textures.js';
+import { MICRO } from './microglsl.js';
 import { leafDetail, barkFineCanvas, oneLeafEach } from '../core/leafpaint.js';
 
 // ---- v36 painting off the page (leafworker.js). sheets(job, args) → [{ W, H, data }], rows bottom first
@@ -17,6 +18,10 @@ const breath = () => { let t = performance.now(); return () => (performance.now(
 const pixels = (c) => { const W = c.width, H = c.height, d = c.getContext('2d').getImageData(0, 0, W, H).data, o = new Uint8Array(d.length); for (let y = 0; y < H; y++) o.set(d.subarray(y * W * 4, (y + 1) * W * 4), (H - 1 - y) * W * 4); return { W, H, data: o }; };
 async function onPage(job, args) { // no worker here: the same work in small steps between frames
   if (job === 'skin' || job === 'flesh') { const m = await import('../core/producetex.js'); return job === 'skin' ? m.skinArrays(args[0], 256) : m.fleshArrays(args[0], 256, args[2]); }
+  if (job === 'leaves') return (await import('../core/leafskin.js')).leafSkinArrays(args[0], 512);
+  if (job === 'flower') return (await import('../core/flowertex.js')).flowerArrays(args[0], 512);
+  if (job === 'fungus') return (await import('../core/fungitex.js')).fungusArrays(args[0], 512);
+  if (job === 'fine') { const { fineGeom } = await import('../core/fine.js'), f = fineGeom(args[0]); onPage.fine ??= new Map(); onPage.fine.set(args[1], f); return f; } if (job === 'hairs') { const f = onPage.fine?.get(args[0]); return f ? (await import('../core/fine.js')).hairsNear(f, ...args.slice(1)) : null; }
   if (job === 'bark') return [pixels(await barkFineCanvas(breath()))]; if (job === 'detail') return [pixels(await leafDetail(...args, breath()))];
   const rest = breath(), a = leafAtlasCanvas(...args), b = a.leafCoords; await rest(); await oneLeafEach(b, rest); const p = pixels(a); await rest(); return [p, pixels(b)];
 }
@@ -48,7 +53,12 @@ frameHooks.push(() => { if (queue.length && queue[0]()) queue.shift(); });
 renderer.domElement.addEventListener('webglcontextrestored', () => { for (const t of [...made]) t.dispose(); details.clear(); if (barkFine.value) { barkFine.value = null; barkFineTex(); } assetRoot.traverse((o) => { for (const m of [].concat(o.material || [])) { if (m.userData?.closeUp) resetClose(m); if (m.userData?.closeMesh) m.userData.closeMesh.uLeafDet.value = flatTex(); } }); }); // the browser dropped the graphics memory: they are painted again when needed
 
 const HEAD = `uniform sampler2D uNearMap, uLeafMap, uLeafDet; uniform vec4 uNear; uniform float uCloseUp;
-vec4 leafAt(vec2 p) { vec4 l = textureLod(uLeafMap, p, 0.0); l.rgb /= max(l.a, 0.001); return l; } // between texels
+vec4 leafAt(vec2 p) { // between texels, but only between texels of the same leaf (v42): blending two leaves' places drew contour lines along every edge
+  ivec2 z = textureSize(uLeafMap, 0); vec2 t = p * vec2(z) - 0.5, i = floor(t), f = t - i; ivec2 c = ivec2(i), e = z - 1; vec4 T[4], s = vec4(0.0), n; float w = 0.0;
+  for (int k = 0; k < 4; k++) T[k] = texelFetch(uLeafMap, clamp(c + ivec2(k & 1, k >> 1), ivec2(0), e), 0);
+  n = T[(f.x > 0.5 ? 1 : 0) + (f.y > 0.5 ? 2 : 0)]; if (n.a < 0.5) return vec4(0.0);
+  for (int k = 0; k < 4; k++) { float q = ((k & 1) == 1 ? f.x : 1.0 - f.x) * ((k >> 1) == 1 ? f.y : 1.0 - f.y) * step(0.5, T[k].a) * step(abs(T[k].b - n.b), 0.002); s += T[k] * q; w += q; }
+  return vec4(s.rgb / max(w, 0.001), 1.0); }
 vec4 leafId(vec2 p) { return texelFetch(uLeafMap, ivec2(p * vec2(textureSize(uLeafMap, 0))), 0); } // exactly one leaf
 vec3 leafBump(vec3 P, vec3 N, vec2 dH, float face) { dH *= smoothstep(0.08, 0.45, abs(dot(N, normalize(P)))); // calmer seen edge-on
   vec3 sx = dFdx(P), sy = dFdy(P), r1 = cross(sy, N), r2 = cross(N, sx); float d = dot(sx, r1) * face; return normalize(abs(d) * N - sign(d) * (dH.x * r1 + dH.y * r2)); }
@@ -74,7 +84,8 @@ const MAP = `
           float d = float(i) * ST; vec4 L = leafId(clamp(vMapUv + S * d, lo, hi)); float ld = 1.0 - L.b;
           if (L.a > 0.5 && abs(ld - d) <= ST * 1.05 && abs(ld - seen) > 0.004) { seen = ld; vec2 at = clamp(vMapUv + S * ld, lo, hi); vec4 K = leafId(at); if (K.a > 0.5 && abs(K.b - L.b) < 0.002) { uvh = at; hit = true; break; } }
         }
-        if (!hit) uvh = clamp(vMapUv + S * 0.5, lo, hi); // no leaf: a twig, or a gap
+        if (!hit) { vec2 at = clamp(vMapUv + S * 0.9804, lo, hi); vec4 K = textureLod(uLeafMap, at, 0.0); if (K.a > 0.5 && K.b < 0.03 * K.a) { uvh = at; hit = true; } } // v42 twigs all lie at one depth: asked for directly and between texels, so their edges are smooth
+        if (!hit) { vec4 K = leafId(vMapUv); if (K.a > 0.5 && K.b > 0.03) hit = true; else uvh = clamp(vMapUv + S * 0.5, lo, hi); } // v42 the ray slipped between two leaves of a card that has leaf here: show that leaf, not a hole through the card. Otherwise a gap
       }
       vec4 nt = textureGrad(uNearMap, uvh, ux, uy), L = leafAt(uvh);
       if (!hit && L.a > 0.5) nt.a = 0.0;
@@ -82,9 +93,12 @@ const MAP = `
         bool wood = L.g > 0.81; vec2 q = L.gr, qx = dFdx(q), qy = dFdy(q); float jump = max(max(abs(qx.x), abs(qx.y)), max(abs(qy.x), abs(qy.y))), on = nK * (1.0 - smoothstep(0.06, 0.16, jump));
         qx = clamp(qx, -0.16, 0.16); qy = clamp(qy, -0.16, 0.16);
         vec3 D = textureGrad(uLeafDet, q, qx, qy).rgb; if (!wood) leafThin = 1.0 - 0.6 * D.b * on;
-        dH = vec2(textureGrad(uLeafDet, q + qx, qx, qy).r - D.x, textureGrad(uLeafDet, q + qy, qx, qy).r - D.x) * on * uNear.w * (wood ? 3.2 : 1.0) / max(length(gv), 1e-4);
+        dH = vec2(textureGrad(uLeafDet, q + qx, qx, qy).r - D.x, textureGrad(uLeafDet, q + qy, qx, qy).r - D.x) * on * smoothstep(0.012, 0.04, foot) * uNear.w * (wood ? 3.2 : 1.0) / max(length(gv), 1e-4);
         nt.rgb *= 1.0 + (D.y - 0.5) * 0.9 * on; nRough = 1.0 - 0.1 * on * D.x;
+        float pm = max(length(px), length(py)); if (!wood && pm < 0.0004) { vec2 G = vec2(0.0), g1 = ux * uCardM, g2 = uy * uCardM; float al = 1.0, rg = 1.0, th = 1.0; vec3 add = vec3(0.0); micro(uvh * uCardM, -1.0, 0.0, nt.g > nt.r * 0.9 && nt.g > nt.b ? 1.0 : 2.0, 0.01, pm, G, al, rg, th, add); // v43 the net between the veins and the skin itself
+          nt.rgb = mix(nt.rgb, nt.rgb * al + add * 0.4, on); leafThin *= mix(1.0, th, on); dH -= vec2(dot(G, g1), dot(G, g2)) * on; }
       }
+      else if (nt.a > 0.5 && max(length(px), length(py)) < 0.0006) { vec2 G = vec2(0.0), g1 = ux * uCardM, g2 = uy * uCardM; float al = 1.0, rg = 1.0, th = 1.0; vec3 add = vec3(0.0); micro(uvh * uCardM, -1.0, 0.0, 2.0, 0.01, max(length(px), length(py)), G, al, rg, th, add); nt.rgb *= mix(1.0, al, nK); dH = -vec2(dot(G, g1), dot(G, g2)) * nK; } // v43 petals painted on a card
       nt.a *= step(eD, edgeOn + (1.0 - nK));
       tex = mix(tex, nt, nK);
     }
@@ -92,13 +106,13 @@ const MAP = `
   }
 #endif`;
 export function closeLeaf(mat, spec) { // spec: { atlas: the arguments of leafAtlasCanvas, kind, leafShape, far, card, depth }
-  const U = { uNearMap: { value: null }, uLeafMap: { value: null }, uLeafDet: { value: null }, uNear: { value: new THREE.Vector4(0, spec.far, spec.depth ?? 0.03, 0.0009) } };
+  const U = { uNearMap: { value: null }, uLeafMap: { value: null }, uLeafDet: { value: null }, uNear: { value: new THREE.Vector4(0, spec.far, spec.depth ?? 0.03, 0.0009) }, uCardM: { value: 2 * spec.card } };
   mat.defines = { ...mat.defines, LEAF_CLOSE: '' };
   const st = { ...spec, U, state: 'far', fade: 0 }, prev = mat.onBeforeCompile, key = mat.customProgramCacheKey;
   mat.userData.closeUp = st; mat.addEventListener('dispose', () => resetClose(mat)); // v35: another species, and this one's close-up sheets go
   mat.onBeforeCompile = (sh, r) => {
     prev.call(mat, sh, r); Object.assign(sh.uniforms, U, { uCloseUp: windU.uCloseUp });
-    sh.fragmentShader = HEAD + sh.fragmentShader.replace('#include <map_fragment>', MAP).replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor *= nRough;').replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n  if (dH != vec2(0.0)) normal = leafBump(-vViewPosition, normal, dH, faceDirection);');
+    sh.fragmentShader = HEAD + 'uniform float uCardM;\n' + MICRO + sh.fragmentShader.replace('#include <map_fragment>', MAP).replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor *= nRough;').replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n  if (dH != vec2(0.0)) normal = leafBump(-vViewPosition, normal, dH, faceDirection);');
   };
   mat.customProgramCacheKey = () => key.call(mat) + '-close';
   mat.addEventListener('dispose', () => { for (const k of ['uNearMap', 'uLeafMap']) U[k].value?.dispose(); st.state = 'gone'; });
@@ -141,9 +155,11 @@ export function closeBark(mat, rough = 1) { // after parallaxify and ageBark
     sh.fragmentShader = 'uniform sampler2D uBarkFine;\nuniform float uBarkRough;\n' + HEAD.replace(/uniform sampler2D[^;]*;/, 'uniform sampler2D uNearMap, uLeafMap, uLeafDet;') + sh.fragmentShader.replace(at, at + `
   vec2 dHb = vec2(0.0);
   { float foot = max(length(pomTx), length(pomTy)) * uPomTexSize, k = uCloseUp * (1.0 - smoothstep(0.35, 1.0, foot)) * (1.0 - 0.55 * vBage) * uBarkRough;
-    if (k > 0.004) { const vec2 R = vec2(5.0, 5.0); vec2 b = pomUv * R, bx = pomTx * R, by = pomTy * R; vec3 D = textureGrad(uBarkFine, b, bx, by).rgb; vec3 sx = dFdx(vViewPosition), sy = dFdy(vViewPosition);
+    if (k > 0.004) { const vec2 R = vec2(5.0, 5.0); vec2 b = pomUv * R, bx = pomTx * R, by = pomTy * R; vec3 D = textureGrad(uBarkFine, b, bx, by).rgb; float more = 1.0 - smoothstep(0.16, 0.6, max(length(bx), length(by)) * 512.0); vec3 sx = dFdx(vViewPosition), sy = dFdy(vViewPosition);
       float tile = max(length(sx), length(sy)) / max(max(length(bx), length(by)), 1e-6), patchy = smoothstep(0.5, 0.75, textureGrad(uBarkFine, pomUv * 0.37 + 0.2, pomTx, pomTy).r + 0.12 * D.b) * (1.0 - vBage);
       dHb = vec2(textureGrad(uBarkFine, b + bx, bx, by).r - D.x, textureGrad(uBarkFine, b + by, bx, by).r - D.x) * k * min(tile, 0.4) * 0.03;
+      if (more > 0.01) { const vec2 R2 = vec2(7.0, 6.0); vec2 b2 = b * R2 + 0.31, cx = bx * R2, cy = by * R2; vec3 E = textureGrad(uBarkFine, b2, cx, cy).rgb; more *= k; // v42 this tile runs out too: one more octave of it slides in (Infinite Zoom System)
+        dHb += vec2(textureGrad(uBarkFine, b2 + cx, cx, cy).r - E.x, textureGrad(uBarkFine, b2 + cy, cx, cy).r - E.x) * more * min(tile, 0.4) * 0.0055; diffuseColor.rgb *= 1.0 + (E.y - 0.5) * 0.8 * more; }
       diffuseColor.rgb *= 1.0 + (D.y - 0.5) * 1.1 * k; diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.45 + vec3(0.16, 0.19, 0.13), D.b * patchy * 0.6 * k); } }`)
       .replace('#include <clearcoat_normal_fragment_begin>', '#include <clearcoat_normal_fragment_begin>\n  if (dHb != vec2(0.0)) normal = leafBump(-vViewPosition, normal, dHb, faceDirection);');
   };

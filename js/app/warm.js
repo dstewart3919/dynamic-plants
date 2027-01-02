@@ -13,7 +13,7 @@ import { dripMaterial } from './weather.js';
 let done = false; const keep = [];
 export async function warm() {
   const a = state.asset; if (done || !a || a.grove || !['tree', 'bush'].includes(a.kind)) return; const mat = (n) => a.lods[0].find((p) => p.name === n)?.materials, bark = mat('bark'), leaf = mat('leaves'); if (!bark?.isMaterial || !leaf?.isMaterial) return; done = true;
-  const g = new THREE.BufferGeometry(); for (const [k, z] of [['position', 3], ['normal', 3], ['uv', 2], ['color', 3], ['wind', 4], ['core', 4], ['bage', 1]]) g.setAttribute(k, new THREE.BufferAttribute(new Float32Array(3 * z), z));
+  const g = new THREE.BufferGeometry(); for (const [k, z] of [['position', 3], ['normal', 3], ['uv', 2], ['color', 4], ['wind', 4], ['core', 4], ['bage', 1]]) g.setAttribute(k, new THREE.BufferAttribute(new Float32Array(3 * z), z));
   const mesh = (m, forest) => { const o = forest ? new THREE.InstancedMesh(g, m, 1) : new THREE.Mesh(g, m); o.receiveShadow = true; o.frustumCulled = false; return o; }, combo = bark.userData.pom && leaf.name === 'leaf' && !a.info?.params?.leafHang ? comboMaterial(bark, leaf) : null;
   const jobs = [() => mesh(woodMaterial(a.info?.params?.barkStyle)), () => mesh(woodMaterial(a.info?.params?.barkStyle).userData.depthMat), () => mesh(farMaterial(bark)), () => mesh(farMaterial(leaf)), ...warmFx().map((m) => () => { keep.push(m); return mesh(m); }), () => { const m = dripMaterial(); keep.push(m); return mesh(m); }, () => mesh(bark, true), () => mesh(leaf, true), () => combo && mesh(combo, true)];
   for (const j of jobs) { try { const o = j(); if (o) await renderer.compileAsync(o, camera, scene); } catch { /* it will be built when first needed */ } await new Promise((r) => setTimeout(r, 40)); }

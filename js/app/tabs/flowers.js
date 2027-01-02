@@ -7,6 +7,7 @@ import { setAsset } from '../view.js';
 import { perVariant } from '../geometry.js';
 import { tuftCardsLod } from '../bake.js';
 import { renderPanel, windSection, speciesHeader, regenIfStale, animeSection, animeOpts } from '../panels.js';
+import { flowerMaterial } from '../flowermat.js';
 import { paintAnime } from '../../core/anime.js';
 import { FLOWER_PRESETS, makeVariants, buildFlower, scatter } from '../../core/flower.js';
 
@@ -21,10 +22,11 @@ function buildFlowers(src) {
   const V = makeVariants(P, K), inst = scatter(P, K);
   const per = perVariant(inst, V.length);
   const paint = (g) => (P.anime ? paintAnime(g, animeOpts(P)) : g);
-  const parts = (lod) => V.map((v, k) => ({ name: `v${k}`, geom: tipGlow(paint(buildFlower(P, v, lod)), P.glow ?? 0, P.glowFrom ?? 0.6), materials: flowerMat, role: 'flower', uvMode: 'none', instances: per[k], variant: { ...v, height: +v.height.toFixed(3), openness: +v.openness.toFixed(3), bulb: +v.bulb.toFixed(4) } }));
+  const mat = P.anime ? flowerMat : flowerMaterial(P);
+  const parts = (lod) => V.map((v, k) => ({ name: `v${k}`, geom: tipGlow(paint(buildFlower(P, v, lod)), P.glow ?? 0, P.glowFrom ?? 0.6), materials: mat, role: 'flower', uvMode: 'none', instances: per[k], variant: { ...v, height: +v.height.toFixed(3), openness: +v.openness.toFixed(3), bulb: +v.bulb.toFixed(4) } }));
   const lod0 = parts(0);
   const maxH = Math.max(...lod0.map((p) => p.geom.height)) * (P.scaleMax ?? 1.15);
-  setWindHeight(flowerMat, maxH / (P.scaleMax ?? 1.15));
+  setWindHeight(mat, maxH / (P.scaleMax ?? 1.15));
   return {
     name: slug(P.species), kind: 'flower', lods: [lod0], flowers: { instances: inst, variants: V },
     bounds: { min: [-P.patchRadius - 0.1, 0, -P.patchRadius - 0.1], max: [P.patchRadius + 0.1, maxH, P.patchRadius + 0.1] },
@@ -97,9 +99,12 @@ function panelFlowers(B) {
   H.slider('Petal base hue', flowerP.petalBase, 'h', 0, 360, 1, re);
   H.slider('Centre hue', flowerP.centerColor, 'h', 0, 360, 1, re);
   H.slider('Centre lightness', flowerP.centerColor, 'l', 0.05, 0.9, 0.01, re);
+  flowerP.skin ??= {}; const K = flowerP.skin, T = B.section('Petal and leaf textures', false), def = { veins: 6, vein: 0.5, crinkle: 0.35, groove: 0, rough: 0.58, edge: 0, blotch: 0, spots: 0, flame: 0, streak: 0, rays: 0, florets: 0 }; for (const [k, v] of Object.entries(def)) K[k] ??= v;
+  for (const [k, label, a, b, st] of [['veins', 'Veins', 2, 14, 1], ['vein', 'Vein strength', 0, 1, 0.05], ['crinkle', 'Creases', 0, 1, 0.05], ['groove', 'Grooves', 0, 1, 0.05], ['rough', 'Roughness', 0.15, 0.95, 0.01], ['edge', 'Deeper rim', 0, 1, 0.05], ['blotch', 'Dark foot', 0, 1, 0.05], ['spots', 'Spots', 0, 1, 0.05], ['flame', 'Flame', 0, 1, 0.05], ['streak', 'Stripes', 0, 1, 0.05], ['rays', 'Rays (pansy)', 0, 1, 0.05], ['florets', 'Florets in the middle', 0, 800, 10]]) T.slider(label, K, k, a, b, st, re);
+  T.note('One 1024 px set per species: colour, normal, shade, roughness and light-through. They tint and shape the colours set above, and travel in the export.');
   animeSection(B, flowerP, re);
   windSection(B);
   regenIfStale('flower', re);
 }
 
-export const flowersTab = { keep: { live: () => flowerP, name: (p) => p.species, base: (n) => FLOWER_PRESETS[n] && { species: n, ...structuredClone(FLOWER_PRESETS[n]) } }, panel: panelFlowers, regen: regenFlowers, stage: (g) => buildFlowers({ ...flowerP, growth: g }), presets: () => Object.keys(FLOWER_PRESETS), build: (name) => buildFlowers({ species: name, ...structuredClone(FLOWER_PRESETS[name]) }) };
+export const flowersTab = { keep: { live: () => flowerP, name: (p) => p.species, base: (n) => FLOWER_PRESETS[n] && { species: n, ...structuredClone(FLOWER_PRESETS[n]) } }, panel: panelFlowers, regen: regenFlowers, stage: (g) => buildFlowers({ ...flowerP, growth: g }), presets: () => Object.keys(FLOWER_PRESETS), build: (name, over = {}) => buildFlowers({ species: name, ...structuredClone(FLOWER_PRESETS[name]), ...over }) };

@@ -9,6 +9,7 @@ import { tuftCardsLod } from '../bake.js';
 import { renderPanel, windSection, speciesHeader, regenIfStale, animeSection, animeOpts } from '../panels.js';
 import { paintAnime } from '../../core/anime.js';
 import { GRASS_PRESETS, makeGrassVariants, buildGrass, scatterGrass } from '../../core/grass.js';
+import { flowerMaterial } from '../flowermat.js';
 import { FLOWER_PRESETS, makeVariants, buildFlower, scatter } from '../../core/flower.js';
 import { groundMaps, hslRgb, GROUND_STYLES, GROUND_DEPTH } from '../../textures.js';
 
@@ -83,15 +84,16 @@ function buildGrassPatch(src) {
     FV = makeVariants(FP, 3); finst = scatter(FP, 3);
     fper = perVariant(finst, FV.length);
   }
+  const fMat = FP && !P.anime ? flowerMaterial(FP) : mixMat;
   const paint = (g) => (P.anime ? paintAnime(g, animeOpts(P)) : g);
   const parts = (lod) => [
     ...V.map((v, k) => ({ name: `grass_v${k}`, geom: paint(buildGrass(P, v, lod)), materials: grassMat, role: 'flower', uvMode: 'none', instances: per[k], variant: { kind: 'grass', ...v, height: +v.height.toFixed(3) } })),
-    ...FV.map((v, k) => ({ name: `flower_v${k}`, geom: paint(buildFlower(FP, v, lod)), materials: mixMat, role: 'flower', uvMode: 'none', instances: fper[k], variant: { kind: 'flower', species: P.mixSpecies, ...v, height: +v.height.toFixed(3), openness: +v.openness.toFixed(3) } })),
+    ...FV.map((v, k) => ({ name: `flower_v${k}`, geom: paint(buildFlower(FP, v, lod)), materials: fMat, role: 'flower', uvMode: 'none', instances: fper[k], variant: { kind: 'flower', species: P.mixSpecies, ...v, height: +v.height.toFixed(3), openness: +v.openness.toFixed(3) } })),
   ];
   const lod0 = parts(0);
   const gH = Math.max(...lod0.filter((p) => p.variant.kind === 'grass').map((p) => p.geom.height));
   setWindHeight(grassMat, gH);
-  if (FV.length) setWindHeight(mixMat, Math.max(...lod0.filter((p) => p.variant.kind === 'flower').map((p) => p.geom.height)));
+  if (FV.length) setWindHeight(fMat, Math.max(...lod0.filter((p) => p.variant.kind === 'flower').map((p) => p.geom.height)));
   const all = [...inst, ...finst.map((it) => ({ ...it, variant: it.variant + K }))];
   const maxH = Math.max(...lod0.map((p) => p.geom.height)) * (P.scaleMax ?? 1.2);
   const R = P.patchRadius, tile = P.tileable ? { size: [2 * R, 2 * R], note: 'instances wrap on this square; place copies on a 2R grid for seamless coverage' } : null;

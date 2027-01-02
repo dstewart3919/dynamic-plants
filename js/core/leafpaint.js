@@ -12,9 +12,9 @@ async function soft(src, W, H, sigma, rest) {
   for (let i = 0; i < 3; i++) { const r = ((i < m ? lo : lo + 2) - 1) / 2; if (!r) continue; const t = new Float32Array(src.length); pass(a, b, r, H, W, 1, W); await rest(); pass(b, t, r, W, H, W, 1); a = t; await rest(); }
   return a;
 }
-// ---- one leaf's surface: R height, G colour (0.5 = unchanged). Across = x (0…1, midrib at 0.5), along = y (0 base) ----
-export async function leafDetail(kind, shape, rest = go) {
-  const W = 512, H = 1024, FW = 640, c = cv(W, H), g = c.getContext('2d', { willReadFrequently: true }), at = (x, f) => [x * W, (1 - f) * H], V = [];
+/** The veins of a kind of leaf as lines: [across, along, across, along, width]. */
+export function veinLines(kind, shape) {
+  const V = [];
   const fan = kind === 'proc' && { maple: [[0, 1], [1, 0.58], [-1, 0.58], [0.7, 0.13], [-0.7, 0.13]], ivy: [[0, 1], [1, 0.52], [-1, 0.52], [0.72, 0.15], [-0.72, 0.15]] }[shape.form];
   if (fan) for (const [tx, tf] of fan) { // palmate: a main vein to every lobe from the stalk, each with its own side veins
     const bx = 0.5, bf = 0.1, dx = tx * 0.5, df = tf - bf, L = Math.hypot(dx, df); V.push([bx, bf, bx + dx * 0.95, bf + df * 0.95, 8 * (0.5 + 0.5 * L)]);
@@ -22,6 +22,11 @@ export async function leafDetail(kind, shape, rest = go) {
   } else if (kind === 'proc') { const a = Math.max(0.1, shape.aspect); for (const [x0, y0, x1, y1, w] of procLeaf(shape, 1).veins) V.push([x0 / a + 0.5, -y0, x1 / a + 0.5, -y1, 1.4 + 9 * Math.pow(w, 0.7)]); }
   else if (kind === 'parallel') { V.push([0.5, 0, 0.5, 1, 10]); for (let k = 1; k < 13; k++) for (const s of [-1, 1]) V.push([0.5 + s * 0.02 * k, 0, 0.5 + s * 0.037 * k, 1, k % 3 ? 1.6 : 3]); }
   else { const n = kind === 'lance' ? 15 : 13, up = kind === 'lance' ? 0.16 : 0.13; V.push([0.5, 0, 0.5, 0.97, 9]); for (let k = 1; k < n; k++) for (const s of [-1, 1]) { const f = (k / n) * 0.94 - (s > 0 ? 0 : 0.012); let x = 0.5, y = f; for (let j = 1; j <= 6; j++) { const t = j / 6, X = 0.5 + s * 0.47 * t, Y = f + up * t * (0.55 + 0.45 * t); V.push([x, y, X, Y, 4.6 - 3.2 * t]); x = X; y = Y; } } }
+  return V;
+}
+// ---- one leaf's surface: R height, G colour (0.5 = unchanged). Across = x (0…1, midrib at 0.5), along = y (0 base) ----
+export async function leafDetail(kind, shape, rest = go) {
+  const W = 512, H = 1024, FW = 640, c = cv(W, H), g = c.getContext('2d', { willReadFrequently: true }), at = (x, f) => [x * W, (1 - f) * H], V = veinLines(kind, shape);
   g.fillStyle = '#000'; g.fillRect(0, 0, W, H); g.strokeStyle = '#fff'; g.lineCap = 'round';
   for (const [x0, y0, x1, y1, w] of V) { g.lineWidth = w; g.beginPath(); g.moveTo(...at(x0, y0)); g.lineTo(...at(x1, y1)); g.stroke(); }
   const ink = g.getImageData(0, 0, W, H).data, base = new Float32Array(W * H); for (let i = 0; i < base.length; i++) base[i] = ink[i * 4]; await rest();

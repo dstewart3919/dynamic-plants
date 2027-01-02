@@ -1,6 +1,7 @@
 // Flora catalogue (v22): ferns, mushrooms, moss & lichen, crops, tropical plants, climbers and single leaves. Like
 // flowers / underwater: K variant meshes (vertex colours, one material) scattered as instances; each species is a
 // `kind` (a generator below) plus numbers. Leaves come from core/leafmesh.js, so any leaf spec works on any plant.
+import { dressLeaves } from './leafskin.js';
 import { makeRng, v3 } from './rng.js';
 import { lerp, MeshB, C, mixc, scalec, tube } from './mesh.js';
 import { blade, buildLeaf } from './leafmesh.js';
@@ -351,9 +352,9 @@ function cornBlade(M, base, T, len, { w, droop, wave, twist, tear, rows, c0, c1,
 const HANG = new Set(['hanging']);
 
 export function buildFlora(P, V, lod = 0) {
-  const rng = makeRng(V.seed), M = new MeshB();
+  const rng = makeRng(V.seed), M = new MeshB(); if (P.skinned) { M.skin = true; M.k = 0; }
   K[P.kind](M, P, V, rng, lod, V.phase);
-  const out = M.finish();
+  const out = P.skinned ? dressLeaves(M.finish()) : M.finish();
   if (HANG.has(P.kind)) for (let i = 0; i < out.wind.length / 4; i++) { const h = 1 - Math.max(0, out.position[i * 3 + 1]) / out.height; out.wind[i * 4 + 3] = Math.min(1, h * h); } // pinned at the top
   if (P.rigid) out.wind.fill(0);
   if (M.hang?.length) out.hang = M.hang;
@@ -369,7 +370,7 @@ export function makeFloraVariants(P, n) {
 export function scatterFlora(P, n) {
   const rng = makeRng(P.seed * 17 + 3), R = P.patchRadius, N = Math.max(1, Math.round(P.count)), out = [];
   const put = (x, z) => { const d = rng.signed() * (P.tintJitter ?? 0.1), b = rng.range(0.92, 1.06); out.push({ variant: Math.floor(rng() * n), x, z, yaw: rng() * TAU, scale: lerp(P.scaleMin ?? 0.85, P.scaleMax ?? 1.15, rng()), tint: [b * (1 + d), b * (1 + d * 0.3), b * (1 - d * 0.6)] }); };
-  if (N === 1) put(0, 0);
+  if (N === 1) { put(0, 0); if (P.place && P.place !== 'ground') out[0].yaw = P.place === 'log' ? 0.64 : -0.93; } // wood shows the side that things grow on
   else if (P.layout === 'ring') for (let i = 0; i < N; i++) { const a = (i / N) * TAU + rng.signed() * 0.08, r = R * rng.range(0.93, 1.07); put(Math.cos(a) * r, Math.sin(a) * r); }
   else if (P.layout === 'rows') { const rows = Math.max(1, Math.round(Math.sqrt(N * (P.rowAspect ?? 0.5)))), per = Math.ceil(N / rows); for (let i = 0; i < N; i++) { const r = Math.floor(i / per), c = i % per; put(((c + 0.5) / per - 0.5) * 2 * R + rng.signed() * R * 0.02, ((r + 0.5) / rows - 0.5) * 2 * R * (rows > 1 ? 1 : 0) + rng.signed() * R * 0.02); } }
   else { const centers = Array.from({ length: Math.max(1, Math.round(N / Math.max(1, P.clumpSize || 6))) }, () => { const a = rng() * TAU, r = Math.sqrt(rng()) * R * 0.8; return [Math.cos(a) * r, Math.sin(a) * r]; });
@@ -395,26 +396,7 @@ export const FERN_PRESETS = {
   'Cycad (sago palm)': { ...FERN, heightMin: 0.9, heightMax: 1.3, trunk: 0.3, trunkRadius: 0.13, trunkColor: G(28, 0.3, 0.2), fronds: 13, pairs: 20, pinnaLen: 0.11, pinnaAngle: 60, taper: 0.1, arch: 55, droop: 0.5, pinnaDroop: 0, frondLen: 1.3, leaf: { ...LEAF_SHAPES.willow, aspect: 0.1 }, stemRadius: 0.01, color: G(130, 0.5, 0.18), tipColor: G(120, 0.5, 0.26), count: 4, patchRadius: 2.4 },
   'Horsetail': { ...F0, kind: 'whorls', heightMin: 0.4, heightMax: 0.7, stems: 7, clumpRadius: 0.1, lean: 0.08, whorls: 12, needles: 10, needleLen: 0.1, needleWidth: 0.004, needleUp: 0.5, bare: 0.15, cone: true, cones: true, stemRadius: 0.005, color: G(110, 0.5, 0.36), tipColor: G(100, 0.5, 0.46), stemColor: G(95, 0.4, 0.38), coneColor: G(35, 0.4, 0.35), count: 16 },
 };
-const MUSH = { ...F0, kind: 'mushroom', cluster: 1, clusterRadius: 0.06, capRatio: 0.45, capHeight: 0.3, stemRatio: 0.07, capShape: 'convex', bulb: 0.4, lean: 0.1, wavy: 0.03, waves: 5, sway: 0.08, spots: 0, spotSize: 0.1, ring: false, count: 9, patchRadius: 0.4, hueJitter: 6, tintJitter: 0.06, glow: 0, glowFrom: 0.55 };
-export const MUSHROOM_PRESETS = {
-  'Fly agaric': { ...MUSH, heightMin: 0.1, heightMax: 0.18, capRatio: 0.5, spots: 26, ring: true, bulb: 0.9, color: G(4, 0.85, 0.42), tipColor: G(14, 0.85, 0.5), stemColor: G(48, 0.2, 0.9), gillColor: G(48, 0.25, 0.88) },
-  'Porcini (penny bun)': { ...MUSH, heightMin: 0.1, heightMax: 0.16, capRatio: 0.48, capHeight: 0.4, stemRatio: 0.16, bulb: 0.8, color: G(26, 0.55, 0.3), tipColor: G(32, 0.5, 0.42), stemColor: G(38, 0.3, 0.78), gillColor: G(55, 0.4, 0.7) },
-  'Chanterelle': { ...MUSH, heightMin: 0.06, heightMax: 0.1, capShape: 'funnel', capRatio: 0.55, capHeight: 0.5, stemRatio: 0.1, bulb: -0.3, wavy: 0.16, waves: 6, cluster: 3, color: G(42, 0.9, 0.52), tipColor: G(46, 0.9, 0.6), stemColor: G(44, 0.8, 0.58), gillColor: G(44, 0.85, 0.56) },
-  'Field mushroom': { ...MUSH, heightMin: 0.05, heightMax: 0.09, capRatio: 0.6, capHeight: 0.42, stemRatio: 0.12, ring: true, bulb: 0.1, color: G(40, 0.15, 0.9), tipColor: G(35, 0.2, 0.82), stemColor: G(40, 0.12, 0.88), gillColor: G(15, 0.3, 0.4), count: 14 },
-  'Parasol': { ...MUSH, heightMin: 0.22, heightMax: 0.34, capShape: 'umbo', capRatio: 0.42, capHeight: 0.16, stemRatio: 0.035, ring: true, bulb: 1.2, spots: 34, spotSize: 0.07, spotColor: G(28, 0.45, 0.3), color: G(38, 0.3, 0.8), tipColor: G(36, 0.3, 0.7), stemColor: G(34, 0.25, 0.6), gillColor: G(45, 0.2, 0.9) },
-  'Shaggy ink cap': { ...MUSH, heightMin: 0.12, heightMax: 0.2, capShape: 'bell', capRatio: 0.2, capHeight: 0.62, stemRatio: 0.05, spots: 22, spotSize: 0.2, spotColor: G(30, 0.3, 0.55), cluster: 3, clusterRadius: 0.07, color: G(45, 0.1, 0.93), tipColor: G(20, 0.1, 0.25), stemColor: G(45, 0.08, 0.9), gillColor: G(0, 0, 0.1) },
-  'Morel': { ...MUSH, heightMin: 0.08, heightMax: 0.13, capShape: 'morel', capRatio: 0.34, capHeight: 0.3, stemRatio: 0.11, bulb: 0.2, color: G(34, 0.4, 0.2), tipColor: G(38, 0.45, 0.45), stemColor: G(42, 0.3, 0.8) },
-  'Honey fungus (cluster)': { ...MUSH, heightMin: 0.08, heightMax: 0.13, cluster: 11, clusterRadius: 0.07, lean: 0.45, capRatio: 0.34, capHeight: 0.26, stemRatio: 0.05, ring: true, color: G(36, 0.65, 0.5), tipColor: G(40, 0.6, 0.62), stemColor: G(34, 0.45, 0.55), gillColor: G(40, 0.35, 0.78), count: 6 },
-  'Enoki (cluster)': { ...MUSH, heightMin: 0.1, heightMax: 0.15, cluster: 15, clusterRadius: 0.03, lean: 0.35, capRatio: 0.09, capHeight: 0.07, stemRatio: 0.014, bulb: 0, color: G(44, 0.3, 0.92), tipColor: G(40, 0.4, 0.82), stemColor: G(44, 0.25, 0.92), count: 5 },
-  'Puffball': { ...MUSH, heightMin: 0.03, heightMax: 0.06, capShape: 'ball', capRatio: 1.1, stemRatio: 0.3, bulb: 0, lean: 0, wavy: 0.03, color: G(40, 0.2, 0.9), tipColor: G(36, 0.25, 0.7), stemColor: G(38, 0.2, 0.8), cluster: 3, clusterRadius: 0.07 },
-  'Glowing mycena': { ...MUSH, heightMin: 0.05, heightMax: 0.09, cluster: 7, clusterRadius: 0.05, lean: 0.3, capShape: 'bell', capRatio: 0.2, capHeight: 0.3, stemRatio: 0.018, bulb: 0, glow: 1.6, glowFrom: 0.3, color: G(150, 0.7, 0.6), tipColor: G(165, 0.8, 0.72), stemColor: G(140, 0.4, 0.75), gillColor: G(160, 0.7, 0.8), count: 9 },
-  'Giant mushroom (fantasy)': { ...MUSH, heightMin: 2.5, heightMax: 4.5, capRatio: 0.5, capHeight: 0.22, stemRatio: 0.06, bulb: 0.7, lean: 0.18, wavy: 0.05, spots: 30, spotSize: 0.07, spotColor: G(190, 0.7, 0.75), glow: 0.35, glowFrom: 0.6, sway: 0.25, color: G(275, 0.55, 0.26), tipColor: G(205, 0.65, 0.36), stemColor: G(45, 0.2, 0.6), gillColor: G(185, 0.6, 0.5), count: 4, patchRadius: 4, variants: 3 },
-  'Fairy ring': { ...MUSH, heightMin: 0.05, heightMax: 0.08, capRatio: 0.5, capHeight: 0.3, stemRatio: 0.07, layout: 'ring', count: 18, patchRadius: 0.5, color: G(34, 0.45, 0.62), tipColor: G(38, 0.4, 0.75), stemColor: G(40, 0.25, 0.82), gillColor: G(38, 0.3, 0.7) },
-  'Turkey tail (bracket)': { ...F0, kind: 'bracket', rigid: true, heightMin: 0.4, heightMax: 0.6, host: true, hostRadius: 0.09, shelves: 12, shelfSize: 0.06, thick: 0.12, tilt: 0.05, side: 1.3, wavy: 0.14, waves: 7, bands: 6, color: G(25, 0.5, 0.3), tipColor: G(35, 0.3, 0.72), gillColor: G(45, 0.2, 0.9), count: 3, patchRadius: 1.2 },
-  'Chicken of the woods': { ...F0, kind: 'bracket', rigid: true, heightMin: 0.5, heightMax: 0.8, host: true, hostRadius: 0.12, shelves: 8, shelfSize: 0.15, thick: 0.16, tilt: 0.12, side: 0.8, wavy: 0.2, waves: 5, color: G(28, 0.95, 0.52), tipColor: G(48, 0.95, 0.6), gillColor: G(52, 0.9, 0.62), count: 3, patchRadius: 1.4 },
-  "Artist's conk": { ...F0, kind: 'bracket', rigid: true, heightMin: 0.5, heightMax: 0.7, host: true, hostRadius: 0.14, shelves: 3, shelfSize: 0.2, thick: 0.3, tilt: -0.02, side: 0.6, wavy: 0.05, waves: 3, bands: 5, color: G(26, 0.3, 0.3), tipColor: G(30, 0.25, 0.45), gillColor: G(45, 0.15, 0.92), count: 3, patchRadius: 1.4 },
-  'Coral fungus': { ...F0, kind: 'forks', heightMin: 0.06, heightMax: 0.11, levels: 4, stems: 6, fork: 0.5, spread: 0.55, sway: 0.06, stemRadius: 0.006, color: G(40, 0.7, 0.6), tipColor: G(46, 0.8, 0.72), count: 8, patchRadius: 0.35 },
-};
+export { FUNGUS_PRESETS as MUSHROOM_PRESETS } from './fungispecies.js'; // v41 (the `mushroom` and `bracket` kinds above still open plants saved before)
 const MOUND = { ...F0, kind: 'mound', cluster: 1, clusterRadius: 0.2, size: 0.15, ragged: 0.25, lobes: 5, bumps: 0.12, mottle: 0.6, zones: 0, rim: false, tufts: 70, tuftLen: 0.012, sway: 0.04, count: 8, patchRadius: 0.6, hueJitter: 10 };
 export const MOSS_PRESETS = {
   'Cushion moss': { ...MOUND, heightMin: 0.05, heightMax: 0.09, size: 0.12, ragged: 0.12, cluster: 3, clusterRadius: 0.16, color: G(108, 0.55, 0.18), tipColor: G(95, 0.6, 0.3) },
