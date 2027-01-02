@@ -18,6 +18,7 @@ const breath = () => { let t = performance.now(); return () => (performance.now(
 const pixels = (c) => { const W = c.width, H = c.height, d = c.getContext('2d').getImageData(0, 0, W, H).data, o = new Uint8Array(d.length); for (let y = 0; y < H; y++) o.set(d.subarray(y * W * 4, (y + 1) * W * 4), (H - 1 - y) * W * 4); return { W, H, data: o }; };
 async function onPage(job, args) { // no worker here: the same work in small steps between frames
   if (job === 'skin' || job === 'flesh') { const m = await import('../core/producetex.js'); return job === 'skin' ? m.skinArrays(args[0], 256) : m.fleshArrays(args[0], 256, args[2]); }
+  if (job === 'leaves') return (await import('../core/leafskin.js')).leafSkinArrays(args[0], 512);
   if (job === 'flower') return (await import('../core/flowertex.js')).flowerArrays(args[0], 512);
   if (job === 'fungus') return (await import('../core/fungitex.js')).fungusArrays(args[0], 512);
   if (job === 'fine') { const { fineGeom } = await import('../core/fine.js'), f = fineGeom(args[0]); onPage.fine ??= new Map(); onPage.fine.set(args[1], f); return f; } if (job === 'hairs') { const f = onPage.fine?.get(args[0]); return f ? (await import('../core/fine.js')).hairsNear(f, ...args.slice(1)) : null; }

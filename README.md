@@ -31,6 +31,15 @@ Procedural plants for game worlds, in the browser (three.js r160, no build step)
 - One material and one draw call per variant, as before. Flowers far away use fewer triangles and no relief.
 - Export: the GLB holds colour, normal and packed (shade, roughness) maps; each map is also a PNG in `textures/`, listed in `manifest.json`.
 
+## Leaves: smooth shading and textures
+
+![Monstera, banana, fern, corn, caladium, strawberry, calathea and ivy close up](docs/leaves/textured-leaves.png)
+
+- Leaves built as real geometry (Ferns, Moss, Crops, Tropical, Climbers, Leaves) have smooth normals worked out from each leaf's curve, and a painted sheet per kind of leaf: colour, normal, height, shade, roughness and light-through, with true veins for that leaf shape.
+- Wavy leaves have more rows near the camera, so their edges are no longer jagged. Far versions are as light as before.
+- The maps are in the GLB and as PNGs in `textures/`.
+- Parallax (as on bark) was tried on leaves and petals and left out: 2.5 to 3 times the drawing time for almost the same picture.
+
 ## Close-up level
 Come within about 30 cm of a flower, fern, crop or grass and the plants beside the camera are rebuilt: smooth petals and leaves, veins, folds, cells and pores, real hairs and pollen. Leaves and petals on tree and bush cards get the same skin. Keep zooming past the closest and super zoom takes over, down to atoms; zoom out and it all comes back the same way.
 

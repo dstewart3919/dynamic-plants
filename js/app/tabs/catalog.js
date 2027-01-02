@@ -10,18 +10,18 @@ import { setAsset, frameAsset } from '../view.js';
 import { perVariant, instanceArrays } from '../geometry.js';
 import { tuftCardsLod } from '../bake.js';
 import { hangParts } from '../produce.js';
-import { closeMesh, setLeafKind } from '../leafclose.js';
 import { renderPanel, windSection, regenIfStale, animeSection, animeOpts, refill } from '../panels.js';
 import { paintAnime } from '../../core/anime.js';
 import { buildFlora, makeFloraVariants, scatterFlora, FERN_PRESETS, MUSHROOM_PRESETS, MOSS_PRESETS, CROP_PRESETS, TROPICAL_PRESETS, LEAF_PRESETS } from '../../core/flora.js';
 import { buildFungus } from '../../core/fungi.js';
 import { fungusMaterial } from '../fungi.js';
+import { leafMaterial } from '../flowermat.js';
 import { buildClimber, buildSupport, CLIMBER_PRESETS } from '../../core/climber.js';
 import { LEAF_SHAPES } from '../../core/procleaf.js';
 import { leafShapeOf } from '../../core/leafmesh.js';
 import { adoptLeaf } from './foliage.js';
 
-const mat = windify(new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.7 }), 1, false, true); closeMesh(mat);
+const mat = windify(new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.7 }), 1, false, true);
 mat.name = 'flora';
 glowify(mat, { value: 1 });
 // the leaf designed on the Leaves tab, for any plant here that is told to use it
@@ -77,11 +77,11 @@ export function catalogTab({ id, presets, first, what, growing, note, look = { t
     setLook(look);
     const Q = structuredClone(grownParams('flora', src)), vine = Q.kind === 'climber', n = vine ? 1 : Math.max(1, Math.round(Q.variants));
     const V = makeFloraVariants(Q, n), inst = vine ? [{ variant: 0, x: 0, z: 0, yaw: 0, scale: 1, tint: [1, 1, 1] }] : scatterFlora(Q, n), per = perVariant(inst, n);
-    const paint = (g) => (Q.anime ? paintAnime(g, animeOpts(Q)) : g), sup = vine && Q.showSupport ? buildSupport(Q) : null, fungus = Q.kind === 'fungus', mt = fungus && !Q.anime ? fungusMaterial(Q) : mat;
+    const paint = (g) => (Q.anime ? paintAnime(g, animeOpts(Q)) : g), sup = vine && Q.showSupport ? buildSupport(Q) : null, fungus = Q.kind === 'fungus', skin = !fungus && !Q.anime, mt = fungus && !Q.anime ? fungusMaterial(Q) : skin ? leafMaterial(Q.leaf ? { ...LEAF_SHAPES.ovate, ...Q.leaf } : null, Q) : mat; if (skin) Q.skinned = true;
     const parts = (lod) => { const hung = [], base = [...V.map((v, k) => ({ name: `v${k}`, geom: ((g) => { if (g.hang) hung.push([k, Q.grow ? g.hang.map((it) => (it.ripe === true ? { ...it, ripe: Q.ripeness } : it)) : g.hang, g.height]); return tipGlow(paint(g), Q.glow ?? 0, Q.glowFrom ?? 0.5); })(vine ? buildClimber(Q, v, lod) : fungus ? buildFungus(Q, v, lod, { flat: !!Q.anime }) : buildFlora(Q, v, lod)), materials: mt, role: 'flower', uvMode: 'none', instances: per[k], variant: { kind: Q.kind, ...v, height: +v.height.toFixed(3) } })),
       ...(sup ? [{ name: 'support', geom: sup, materials: mat, role: 'support', uvMode: 'none', instances: instanceArrays(inst) }] : [])]; for (const [k, items, h] of hung) for (const p of hangParts(items, lod ? 3 : 2, h, { prefix: `v${k}_`, rigid: Q.rigid })) base.push({ ...p, of: `v${k}`, instances: per[k] }); return base; }; // v37 real fruit, with its own skin
     const lod0 = parts(0), H = Math.max(...lod0.map((p) => p.geom.height || 0)), R = vine ? Math.max(Q.supW, Q.supR * 2) / 2 + 0.3 : inst.length === 1 ? H * 0.6 : Q.patchRadius + Math.min(0.2, H);
-    setWindHeight(mt, H); for (const p of lod0) if (p.of) setWindHeight(p.materials, H); setLeafKind(mat, Q.leaf ? { ...LEAF_SHAPES.ovate, ...Q.leaf } : null);
+    setWindHeight(mt, H); for (const p of lod0) if (p.of) setWindHeight(p.materials, H);
     return { name: slug(Q.species), kind: id, lods: [lod0], flowers: { instances: inst, variants: V }, bounds: { min: [-R, 0, -R], max: [R, H * (Q.scaleMax ?? 1.2), R] },
       info: { generator: `${id} (${Q.kind})`, species: Q.species, params: Q }, makeLod: (i) => (i >= 3 ? (vine ? parts(2) : tuftCardsLod(parts(2), lod0)) : parts(i)), minLodTris: 0,
       optLog: vine ? `one vine mesh${sup ? ' + its support (a separate part: untick "Show the support" to export the vine alone)' : ''}` : `${inst.length} instances (${n} variants) — 1 material, 1 instanced draw per variant${Q.rigid ? '; rigid (no wind)' : ''}` };

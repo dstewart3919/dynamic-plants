@@ -2,6 +2,7 @@
 // ground. A vine is a walk over the support's surface that prefers to climb (or to spread, on the ground); stems are
 // tubes laid on the surface, leaves stand off it, and flower or fruit clusters hang from it. The support itself is a
 // separate, plain part so it can be left out of the export.
+import { dressLeaves } from './leafskin.js';
 import { bunch } from './produce.js';
 import { makeRng, v3 } from './rng.js';
 import { MeshB, C, mixc, scalec, tube } from './mesh.js';
@@ -55,7 +56,7 @@ export function buildClimber(P, V, lod = 0) {
   };
   const m = Math.max(1, Math.round(P.vines));
   for (let k = 0; k < m; k++) { const p = S.start(k, m, rng), f = S.flow(p) || [Math.cos((k / m) * TAU), 0, Math.sin((k / m) * TAU)]; grow(p, f, Math.ceil(budget / (m - k) * 0.7), 0); }
-  const out = M.finish(); if (M.hang?.length) out.hang = M.hang;
+  const out = P.skinned ? dressLeaves(M.finish()) : M.finish(); if (M.hang?.length) out.hang = M.hang;
   out.stats = { tris: out.index.length / 3 };
   return out;
 }

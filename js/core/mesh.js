@@ -65,6 +65,7 @@ export class MeshB {
       const l = Math.hypot(N[i * 3], N[i * 3 + 1], N[i * 3 + 2]) || 1; N[i * 3] /= l; N[i * 3 + 1] /= l; N[i * 3 + 2] /= l;
       const h = Math.max(0, P[i * 3 + 1]) / H; W[i * 4 + 3] = Math.min(1, h * h);
     }
+    for (const [i, n] of this.given || []) { N[i * 3] = n[0]; N[i * 3 + 1] = n[1]; N[i * 3 + 2] = n[2]; } // normals a generator worked out itself
     const lc = new Float32Array((P.length / 3) * 2).fill(-1); for (let i = 0; i < this.lc.length; i += 3) { lc[this.lc[i] * 2] = this.lc[i + 1]; lc[this.lc[i] * 2 + 1] = this.lc[i + 2]; } // v28 where on its leaf a vertex sits
     return { position: P, normal: N, color: new Float32Array(this.col), wind: W, index: I, height: H, grids: new Int32Array(this.grids), ...(this.lc.length ? { extra: { leafc: [lc, 2] } } : {}) };
   }

@@ -58,17 +58,25 @@ export function flowerArrays(K, size = 1024) {
 }
 
 // ---------- putting it on
+/** Smooth normals for one recorded surface, from its own curve. → its corners { id, rows, cols }. */
+export function smoothGrid(g, q) {
+  const P = g.position, N = g.normal, grid = gridIds(g, q), { id, rows, cols } = grid, at = (i, j, k) => P[id[i * cols + j] * 3 + k], closed = cols > 3 && Math.hypot(at(rows >> 1, 0, 0) - at(rows >> 1, cols - 1, 0), at(rows >> 1, 0, 1) - at(rows >> 1, cols - 1, 1), at(rows >> 1, 0, 2) - at(rows >> 1, cols - 1, 2)) < 1e-7, D = new Float64Array(3), E = new Float64Array(3);
+  const diff = (o, a, b, c, n1, i, ends) => { for (let k = 0; k < 3; k++) o[k] = ends === 0 ? c(i + 1, k) - c(i - 1, k) : ends < 0 ? (n1 > 2 ? -3 * c(a, k) + 4 * c(a + 1, k) - c(a + 2, k) : c(a + 1, k) - c(a, k)) : n1 > 2 ? 3 * c(b, k) - 4 * c(b - 1, k) + c(b - 2, k) : c(b, k) - c(b - 1, k); }; // along a curve, ends included
+  for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
+    const v = id[i * cols + j]; diff(D, 0, rows - 1, (a, k) => at(a, j, k), rows, i, i === 0 ? -1 : i === rows - 1 ? 1 : 0); if (closed) for (let k = 0; k < 3; k++) E[k] = at(i, (j + 1) % (cols - 1), k) - at(i, (j - 1 + cols - 1) % (cols - 1), k); else diff(E, 0, cols - 1, (a, k) => at(i, a, k), cols, j, j === 0 ? -1 : j === cols - 1 ? 1 : 0);
+    let x = E[1] * D[2] - E[2] * D[1], y = E[2] * D[0] - E[0] * D[2], z = E[0] * D[1] - E[1] * D[0], l = Math.hypot(x, y, z);
+    if (l < 1e-13) { x = y = z = 0; const r = i === 0 ? 1 : i === rows - 1 ? rows - 2 : i; for (let c = 0; c < cols - 1; c++) { const w = id[r * cols + c] * 3; x += N[w]; y += N[w + 1]; z += N[w + 2]; } l = Math.hypot(x, y, z); } // a point where a surface closes: the middle of its neighbours
+    if (l > 0) { const f = x * N[v * 3] + y * N[v * 3 + 1] + z * N[v * 3 + 2] < 0 ? -l : l; N[v * 3] = x / f; N[v * 3 + 1] = y / f; N[v * 3 + 2] = z / f; }
+  }
+  return grid;
+}
 /** Smooth normals from each surface's own curve, and a place on the atlas for every corner. In place; → g. */
 export function dress(g) {
-  const P = g.position, N = g.normal, n = P.length / 3, uv = new Float32Array(n * 2).fill(0), G = g.grids || []; for (let i = 0; i < n; i++) { uv[i * 2] = 0.87; uv[i * 2 + 1] = 0.7; }
+  const n = g.position.length / 3, uv = new Float32Array(n * 2), G = g.grids || []; for (let i = 0; i < n; i++) { uv[i * 2] = 0.87; uv[i * 2 + 1] = 0.7; }
   for (let q = 0; q < G.length; q += 5) {
-    const { id, rows, cols } = gridIds(g, q), kind = G[q + 4] || 1, at = (i, j, k) => P[id[i * cols + j] * 3 + k], closed = cols > 3 && Math.hypot(at(rows >> 1, 0, 0) - at(rows >> 1, cols - 1, 0), at(rows >> 1, 0, 1) - at(rows >> 1, cols - 1, 1), at(rows >> 1, 0, 2) - at(rows >> 1, cols - 1, 2)) < 1e-7, D = new Float64Array(3), E = new Float64Array(3);
-    const diff = (o, a, b, c, n1, i, ends) => { for (let k = 0; k < 3; k++) o[k] = ends === 0 ? c(i + 1, k) - c(i - 1, k) : ends < 0 ? (n1 > 2 ? -3 * c(a, k) + 4 * c(a + 1, k) - c(a + 2, k) : c(a + 1, k) - c(a, k)) : n1 > 2 ? 3 * c(b, k) - 4 * c(b - 1, k) + c(b - 2, k) : c(b, k) - c(b - 1, k); }; // along a curve, ends included
+    const { id, rows, cols } = smoothGrid(g, q), kind = G[q + 4] || 1;
     for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
-      const v = id[i * cols + j]; diff(D, 0, rows - 1, (a, k) => at(a, j, k), rows, i, i === 0 ? -1 : i === rows - 1 ? 1 : 0); if (closed) for (let k = 0; k < 3; k++) E[k] = at(i, (j + 1) % (cols - 1), k) - at(i, (j - 1 + cols - 1) % (cols - 1), k); else diff(E, 0, cols - 1, (a, k) => at(i, a, k), cols, j, j === 0 ? -1 : j === cols - 1 ? 1 : 0);
-      let x = E[1] * D[2] - E[2] * D[1], y = E[2] * D[0] - E[0] * D[2], z = E[0] * D[1] - E[1] * D[0], l = Math.hypot(x, y, z);
-      if (l < 1e-13) { x = y = z = 0; const r = i === 0 ? 1 : i === rows - 1 ? rows - 2 : i; for (let c = 0; c < cols - 1; c++) { const w = id[r * cols + c] * 3; x += N[w]; y += N[w + 1]; z += N[w + 2]; } l = Math.hypot(x, y, z); } // a point where a surface closes: the middle of its neighbours
-      if (l > 0) { const f = x * N[v * 3] + y * N[v * 3 + 1] + z * N[v * 3 + 2] < 0 ? -l : l; N[v * 3] = x / f; N[v * 3 + 1] = y / f; N[v * 3 + 2] = z / f; }
+      const v = id[i * cols + j];
       const s = rows > 1 ? i / (rows - 1) : 0, t = cols > 1 ? j / (cols - 1) : 0.5, R = CELL[kind === 7 ? 2 : kind] || CELL[1]; let U = t, W = s;
       if (kind === 4) { const a = t * Math.PI * 2; U = 0.5 + 0.495 * s * Math.cos(a); W = 0.5 + 0.495 * s * Math.sin(a); } else if (kind === 7) { const a = t * 3, f = a - Math.floor(a); U = f < 0.5 ? f * 2 : 2 - f * 2; W = Math.max(0.15, 1 - Math.abs(2 * s - 1) * 0.9); } // far heads: one puff, petals painted round it
       uv[v * 2] = R[0] + U * R[2]; uv[v * 2 + 1] = R[1] + W * R[3];
