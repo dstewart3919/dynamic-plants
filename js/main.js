@@ -42,6 +42,8 @@ $('#btnSaved').addEventListener('click', async () => { await loadTab(state.tab);
 window.addEventListener('hashchange', () => { if (location.hash.startsWith('#p=')) openPlant(location.hash, loadTab); });
 $('#btnGrow').addEventListener('click', async () => { await loadTab(state.tab); (await import('./app/grow.js')).toggleGrow(); });
 for (const b of document.querySelectorAll('#toolbar button:not(#btnGrow), #btnExport')) b.addEventListener('click', () => { if ($('#growBar')) $('#growBar').lastChild.click(); }, true); // any other tool works on the plant itself
+$('#btnZoom').addEventListener('click', async () => { try { (await import('./app/superzoom.js')).toggleZoom(); } catch (e) { toast(`Super zoom could not load (${e.message}). Try again.`, true); } }); // v42
+for (const b of document.querySelectorAll('#toolbar button:not(#btnZoom), #btnExport, #tabs button')) b.addEventListener('click', () => { if (window.__superzoom) import('./app/superzoom.js').then((m) => m.toggleZoom(false)); }, true);
 $('#btnSlice').addEventListener('click', () => toggleSlice());
 for (const k of ['small', 'large']) $(`#btnBlast${k}`).addEventListener('click', () => toggleBlast(k));
 $('#btnRestore').addEventListener('click', () => resetTree());

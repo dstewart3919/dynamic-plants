@@ -21,6 +21,17 @@ Procedural plants for game worlds, in the browser (three.js r160, no build step)
 - **Export:** a `.zip` with GLB (all LODs, optionally with our wind baked into a seamless blend-shape loop that any engine plays), optional per-LOD GLBs, collision capsules and hull, a shadow proxy, Pivot Painter-style wind data, `instances.json`, a merged patch, a sprite sheet, and parallax texture sets (albedo, OpenGL normal, 16-bit height, AO, roughness) plus leaf normal/translucency maps, shader snippets and a `manifest.json`. Materials are shared across LODs.
 - **More exports:** chop sets (pre-cut pieces with collision, mass and break points in `chop.json`) and a species pack (several species sharing one leaf sheet and bark set).
 
+## Super zoom
+Press **🔬 Super zoom** and tap a leaf, the bark, a petal, a fruit, a stem, a cut or a mushroom. The camera flies up to that spot and keeps going: veins, skin cells, chloroplasts, proteins, chlorophyll, single atoms, the space inside an atom, and out into your plant again. Pinch, scroll, drag, double-tap or use the slider; **Back** or Esc returns to the plant.
+
+![From an oak leaf to the inside of an atom](docs/super-zoom/leaf-to-atom.png)
+
+- The dive starts from a photo of the spot you tapped, so the plant's own colours and veins are what you go into.
+- Nothing below that is a picture. Each level is worked out per pixel when it comes into view, so it stays sharp at any depth.
+- Worlds: leaf, grass blade or needle, stem, turning leaf, petal, fruit skin, bark, cut wood (slice the tree first), seaweed, mushroom, lichen. Corals are not in it yet.
+- It is fetched only when the button is pressed, and the 3D view is not drawn while it is open. It is a viewer: nothing of it goes into an export.
+- The method comes from the team's Infinite Zoom System. Files: `js/app/superzoom.js`, `js/app/superzoomworlds.js`.
+
 ## Layout
 
 - `js/core/` — pure-JS generators. No three.js, no DOM.
