@@ -21,6 +21,16 @@ Procedural plants for game worlds, in the browser (three.js r160, no build step)
 - **Export:** a `.zip` with GLB (all LODs, optionally with our wind baked into a seamless blend-shape loop that any engine plays), optional per-LOD GLBs, collision capsules and hull, a shadow proxy, Pivot Painter-style wind data, `instances.json`, a merged patch, a sprite sheet, and parallax texture sets (albedo, OpenGL normal, 16-bit height, AO, roughness) plus leaf normal/translucency maps, shader snippets and a `manifest.json`. Materials are shared across LODs.
 - **More exports:** chop sets (pre-cut pieces with collision, mass and break points in `chop.json`) and a species pack (several species sharing one leaf sheet and bark set).
 
+## Flowers: smooth shading and textures
+
+![Twelve of the thirty flowers](docs/flowers/textured-flowers.png)
+
+- All 30 flowers are lit with true smooth normals, worked out from each petal's curve, and big petals have round edges.
+- Each flower has one painted texture sheet: colour, normal, height, shade (AO), roughness and light-through. It covers petals, leaves, stem, centre and pollen, with its own markings (poppy blotch, pansy whiskers, lily spots, iris veins, crocus stripes).
+- The sheet is made on the phone or computer, not downloaded: a small one at once, the full 1024 px one a moment later from a background worker. The panel section "Petal and leaf textures" has sliders for veins, creases, roughness, spots, stripes and the rest.
+- One material and one draw call per variant, as before. Flowers far away use fewer triangles and no relief.
+- Export: the GLB holds colour, normal and packed (shade, roughness) maps; each map is also a PNG in `textures/`, listed in `manifest.json`.
+
 ## Close-up level
 Come within about 30 cm of a flower, fern, crop or grass and the plants beside the camera are rebuilt: smooth petals and leaves, veins, folds, cells and pores, real hairs and pollen. Leaves and petals on tree and bush cards get the same skin. Keep zooming past the closest and super zoom takes over, down to atoms; zoom out and it all comes back the same way.
 

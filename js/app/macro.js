@@ -9,6 +9,7 @@ import { state } from './state.js';
 import { renderer, camera, controls, canvas, assetRoot, scene, view } from './viewport.js';
 import { windify, glowify } from './shading.js';
 import { closeMesh, sheets, closeOpt } from './leafclose.js';
+import { THROUGH } from './flowermat.js';
 import { MICRO } from './microglsl.js';
 import { toGeometry } from './geometry.js';
 import { el } from './dom.js';
@@ -17,30 +18,36 @@ export const REACH = 0.34; // metres from a plant at which it starts to be rebui
 const VERT = 'attribute vec4 surf;\nattribute vec4 mpos;\nattribute vec3 cnor;\nuniform float uFine, uCalm;\nvarying vec4 vSurf;\nvarying float vKind;\n';
 const FRAG = `varying vec4 vSurf; varying float vKind; uniform float uFine, uSheet;
 ${MICRO}`;
+// painted petals (flowertex.js): past the sheet's own sharpness its veins are taken out and drawn again from the same formula
+const VEINS = `uniform vec2 uVeins;
+float petalVeins(float s, float t, float pt) { float z = mn(vec2(s * 5.0, t * 1.6 + 3.0), 3.0).x, e = 0.0; for (int k = 0; k < 3; k++) { float n = uVeins.x * exp2(float(k)), a = (t + 1.0) * 0.5 * n + z * 0.55, d = (fract(a) - 0.5) * 2.0 / n, w = 0.024 / (1.0 + 0.7 * float(k)) + pt; e = max(e, smoothstep(0.02 + 0.2 * float(k), 0.16 + 0.26 * float(k), s) * (1.0 - 0.6 * smoothstep(0.9, 1.0, s)) * smoothstep(w, w * 0.2, abs(d)) * (1.0 - 0.18 * float(k))); } return e; }
+`, SHARP = `
+  { vec2 tx = fwidth(vMapUv) * vec2(textureSize(map, 0)); float near = smoothstep(0.75, 0.3, max(tx.x, tx.y)) * uFine; if (kind > 1.5 && kind < 2.5 && near > 0.0 && vSurf.z >= 0.0) { float L0 = petalVeins(vSurf.z, vSurf.w, 2.0 / 484.0), L1 = petalVeins(vSurf.z, vSurf.w, fwidth(vSurf.w)); diffuseColor.rgb *= mix(vec3(1.0), mix(vec3(1.0), vec3(0.72, 0.5, 0.6), L1 * uVeins.y * 0.8) / mix(vec3(1.0), vec3(0.72, 0.5, 0.6), L0 * uVeins.y * 0.8), near); } }`;
 const MAIN = `
 #ifndef MAC_THIN
-  float leafThin = 1.0;
+  float leafThin = MAC_LIGHT;
 #endif
-  vec2 mG = vec2(0.0); float mR = roughness, kind = floor(vKind + 0.001), halfW = fract(vKind);
+  vec2 mG = vec2(0.0); float mR = MAC_ROUGH, kind = floor(vKind + 0.001), halfW = fract(vKind);
   { vec2 qx = dFdx(vSurf.xy), qy = dFdy(vSurf.xy); float px = max(length(dFdx(vViewPosition)), length(dFdy(vViewPosition))), al = 1.0; vec3 add = vec3(0.0);
-    if (kind < 5.5 && px < 0.0012) { micro(vSurf.xy, uSheet > 0.5 && kind < 1.5 ? -1.0 : vSurf.z, vSurf.w, kind, halfW, px, mG, al, mR, leafThin, add); diffuseColor.rgb = diffuseColor.rgb * mix(1.0, al, uFine) + add * uFine; mG *= uFine; } }`;
+    if (kind < 5.5 && px < 0.0012) { micro(vSurf.xy, MIC_TEX > 0.5 || (uSheet > 0.5 && kind < 1.5) ? -1.0 : vSurf.z, MIC_TEX > 0.5 ? 0.0 : vSurf.w, kind, halfW, px, mG, al, mR, leafThin, add); diffuseColor.rgb = diffuseColor.rgb * mix(1.0, al, uFine) + add * uFine; mG *= uFine; } }`;
 const BUMP = `
   if (mG != vec2(0.0)) { vec3 P = -vViewPosition, sx = dFdx(P), sy = dFdy(P), r1 = cross(sy, normal), r2 = cross(normal, sx); float dt = dot(sx, r1); if (abs(dt) > 1e-20) { vec2 qx = dFdx(vSurf.xy), qy = dFdy(vSurf.xy); vec3 gx = (r1 * qx.x + r2 * qy.x) / dt, gy = (r1 * qx.y + r2 * qy.y) / dt; float calm = smoothstep(0.05, 0.35, abs(dot(normal, normalize(P)))); normal = normalize(normal + (gx * mG.x + gy * mG.y) * calm / max(1.0, max(length(gx), length(gy)) * 0.7)); } }`;
 function nearMaterial(base, hair) { // the same plant material, built again with the close-up in it
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, side: hair ? THREE.FrontSide : THREE.DoubleSide, roughness: hair ? 0.55 : base.roughness }); for (const k of ['windAmp', 'windBody', 'windPivot']) m.userData[k] = base.userData[k];
-  const U = { uFine: { value: 0 }, uSheet: { value: 0 }, uCalm: { value: 1 } }; m.userData.macro = U; m.name = `${base.name}_near`; windify(m, 1, false, true); const sheet = !hair && base.userData.closeMesh; if (sheet) { closeMesh(m); U.uSheet.value = 1; m.userData.closeMesh.uLeafDet.value = sheet.uLeafDet.value; } if (!hair) m.defines = { ...m.defines, LEAF_CLOSE: '' }; if (/-glow/.test(base.customProgramCacheKey()) && !hair) glowify(m, { value: 1 });
+  const skin = !hair && base.userData.sheet; if (skin) { Object.assign(m, { map: base.map, normalMap: base.normalMap, roughnessMap: base.roughnessMap, aoMap: base.aoMap, aoMapIntensity: base.aoMapIntensity, roughness: base.roughness, metalness: 0 }); m.userData.follows = base; }
+  const U = { uVeins: { value: new THREE.Vector2(skin?.spec.veins ?? 6, skin?.spec.vein ?? 0.5) }, uFine: { value: 0 }, uSheet: { value: 0 }, uCalm: { value: 1 } }; m.userData.macro = U; m.name = `${base.name}_near`; windify(m, 1, false, true); const sheet = !hair && base.userData.closeMesh; if (sheet) { closeMesh(m); U.uSheet.value = 1; m.userData.closeMesh.uLeafDet.value = sheet.uLeafDet.value; } if (!hair) m.defines = { ...m.defines, LEAF_CLOSE: '' }; if (/-glow/.test(base.customProgramCacheKey()) && !hair) glowify(m, { value: 1 });
   const prev = m.onBeforeCompile, key = m.customProgramCacheKey();
   m.onBeforeCompile = (sh, r) => {
     prev.call(m, sh, r); Object.assign(sh.uniforms, U); let v = sh.vertexShader.replace('attribute vec2 leafc;\n', '').replace('attribute vec2 lodF;', '#define lodF vec2(0.0)').replace('attribute vec4 pivA;', '#define pivA vec4(0.0)').replace('attribute vec4 pivB;', '#define pivB vec4(0.0)') /* limbs and forest fades these plants do not have: a card takes 16 inputs at most */.replace('vLeafC = leafc;', 'vLeafC = surf.z < -0.5 ? vec2(-1.0) : vec2(surf.z, surf.w * 0.5 + 0.5);');
     sh.vertexShader = VERT + v.replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\n  objectNormal = normalize(mix(cnor, objectNormal, uFine));').replace('#include <begin_vertex>', '#include <begin_vertex>\n  transformed += mpos.xyz * (1.0 - uFine); vSurf = surf; vKind = mpos.w; vec3 atRest = transformed;').replace('#include <project_vertex>', '  transformed = mix(atRest, transformed, uCalm); // the air stills as the eye comes near\n#include <project_vertex>'); if (hair) return;
-    sh.fragmentShader = FRAG + (sheet ? '#define MAC_THIN\n' : '') + sh.fragmentShader.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = mix(roughnessFactor, mR, uFine);').replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>${BUMP}`).replace('#include <alphatest_fragment>', `${MAIN}\n#include <alphatest_fragment>`);
+    sh.fragmentShader = (skin ? '#define MIC_TEX 1.0\n' : '') + FRAG + (skin ? VEINS : '') + (sheet ? '#define MAC_THIN\n' : '') + `#define MAC_LIGHT ${skin ? THROUGH : '1.0'}\n#define MAC_ROUGH ${skin ? 'texture2D(roughnessMap, vRoughnessMapUv).g' : 'roughness'}\n` + sh.fragmentShader.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = mix(roughnessFactor, mR, uFine);').replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>${BUMP}`).replace('#include <alphatest_fragment>', `${MAIN}${skin ? SHARP : ''}\n#include <alphatest_fragment>`);
   };
-  m.customProgramCacheKey = () => key + (hair ? '-hair43' : '-near43'); return m;
+  m.customProgramCacheKey = () => key + (hair ? '-hair43' : skin ? '-near44t' : '-near43'); return m;
 }
 
 // ---------- which plants are near, and what is made for them
 const slots = new Map(), fineOf = new Map(), m4 = new THREE.Matrix4(), v3 = new THREE.Vector3(), inv = new THREE.Matrix4(), ZERO = new THREE.Matrix4().makeScale(0, 0, 0); let asset = null, group = null, busy = false, clock = 0, serial = 0, kept = null, ruler = null, tried = 0;
-const fine = (g) => { let f = fineOf.get(g); if (!f) { const key = `f${++serial}`; fineOf.set(g, f = { key, out: null }); const plain = { position: g.position, normal: g.normal, color: g.color, colorSize: g.colorSize, wind: g.wind, index: g.index, grids: g.grids, height: g.height, extra: g.extra && Object.fromEntries(Object.entries(g.extra).filter(([k]) => k === 'glow' || k === 'leafc')) }; f.p = sheets('fine', [plain, key]).then((o) => { f.out = o; return o; }).catch(() => { fineOf.delete(g); }); } return f; };
+const fine = (g) => { let f = fineOf.get(g); if (!f) { const key = `f${++serial}`; fineOf.set(g, f = { key, out: null }); const plain = { position: g.position, normal: g.normal, color: g.color, colorSize: g.colorSize, wind: g.wind, index: g.index, grids: g.grids, height: g.height, uv: g.uv, extra: g.extra && Object.fromEntries(Object.entries(g.extra).filter(([k]) => k === 'glow' || k === 'leafc')) }; f.p = sheets('fine', [plain, key]).then((o) => { f.out = o; return o; }).catch(() => { fineOf.delete(g); }); } return f; };
 function makeSlot(mesh, i, id) { // one plant beside the camera
   const s = { id, mesh, i, geom: mesh.userData.plain, grow: 0, gone: false, node: null, m: new THREE.Matrix4(), hair: null, spot: null }; mesh.getMatrixAt(i, s.m); slots.set(id, s);
   fine(s.geom).p.then(async (f) => {
@@ -75,7 +82,7 @@ function order(s) {
 export function macroFrame(dt, near) {
   if (state.asset !== asset || (group && !group.parent)) { for (const s of [...slots.values()]) endSlot(s); fineOf.clear(); asset = state.asset; group = new THREE.Group(); group.name = 'near'; assetRoot.add(group); }
   const want = new Map(closeOpt.on ? near.slice(0, 3).filter((n, i) => !i || n.d < 0.2).map((n) => [`${n.mesh.uuid}:${n.i}`, n]) : []); for (const [id, n] of want) if (!slots.has(id)) makeSlot(n.mesh, n.i, id);
-  for (const s of [...slots.values()]) { const stay = want.has(s.id); s.grow = Math.max(0, Math.min(1, s.grow + (stay && s.on ? dt / 0.45 : -dt / 0.35))); if (!stay && s.grow === 0) { endSlot(s); continue; } const calm = Math.max(0, Math.min(1, ((s.far ?? 1) - 0.03) / 0.2)); s.calm = (s.calm ?? 1) + (calm - (s.calm ?? 1)) * Math.min(1, dt * 5); for (const o of [s.mat, s.hair?.material]) if (o) o.userData.macro.uCalm.value = s.calm; if (s.mat) s.mat.userData.macro.uFine.value = s.grow * s.grow * (3 - 2 * s.grow); if (s.hair) s.hair.material.userData.macro.uFine.value = s.grow * Math.max(0, Math.min(1, (0.16 - (s.far ?? 1)) / 0.08)); }
+  for (const s of [...slots.values()]) { const stay = want.has(s.id); s.grow = Math.max(0, Math.min(1, s.grow + (stay && s.on ? dt / 0.45 : -dt / 0.35))); if (!stay && s.grow === 0) { endSlot(s); continue; } const calm = Math.max(0, Math.min(1, ((s.far ?? 1) - 0.03) / 0.2)); s.calm = (s.calm ?? 1) + (calm - (s.calm ?? 1)) * Math.min(1, dt * 5); if (s.mat?.userData.follows && s.mat.map !== s.mat.userData.follows.map) for (const k of ['map', 'normalMap', 'roughnessMap', 'aoMap']) s.mat[k] = s.mat.userData.follows[k]; /* the full-size sheet has come in */ for (const o of [s.mat, s.hair?.material]) if (o) o.userData.macro.uCalm.value = s.calm; if (s.mat) s.mat.userData.macro.uFine.value = s.grow * s.grow * (3 - 2 * s.grow); if (s.hair) s.hair.material.userData.macro.uFine.value = s.grow * Math.max(0, Math.min(1, (0.16 - (s.far ?? 1)) / 0.08)); }
   clock += dt; if (clock > 0.12) { clock = 0; look(); } follow(); return slots.size > 0;
 }
 let spot = null, seen = -1; const eye = new THREE.Matrix4(); // what the middle of the picture shows, and how far off it is

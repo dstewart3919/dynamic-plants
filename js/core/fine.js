@@ -13,28 +13,33 @@ export function fineGeom(g, { seg = 0.0016, max = 70000 } = {}) {
   const plan = plans(g); let k = 1; const count = () => plan.reduce((s, q) => s + 2 * (q.rows - 1) * q.along(seg * k) * (q.cols - 1) * q.across(seg * k), 0); while (count() > max && k < 40) k *= 1.25;
   return build(g, plan, seg * k);
 }
+/** The corners of the grid recorded at G[q …]: start, rows, columns, runs out to a point, kind. */
+export function gridIds(g, q) {
+  const I = g.index, G = g.grids, at = G[q], cols = G[q + 2], tip = G[q + 3], body = G[q + 1], rows = body + tip, id = new Int32Array(rows * cols), w = (cols - 1) * 6;
+  for (let i = 0; i < body - 1; i++) for (let j = 0; j < cols - 1; j++) { const o = at + i * w + j * 6; id[i * cols + j] = I[o]; id[i * cols + j + 1] = I[o + 1]; id[(i + 1) * cols + j] = I[o + 2]; id[(i + 1) * cols + j + 1] = I[o + 4]; }
+  if (tip) id.fill(I[at + (body - 1) * w + 2], body * cols); // a blade that runs out to a point
+  return { at, rows, cols, id, n: (body - 1) * w + tip * (cols - 1) * 3 };
+}
 // what each grid is: how long, how wide, closed or open, and of what
 function plans(g) {
-  const P = g.position, C = g.color, cs = g.colorSize || 3, I = g.index, out = [], G = g.grids || [];
-  for (let q = 0; q < G.length; q += 4) {
-    const at = G[q], cols = G[q + 2], tip = G[q + 3], body = G[q + 1], rows = body + tip, id = new Int32Array(rows * cols), w = (cols - 1) * 6;
-    for (let i = 0; i < body - 1; i++) for (let j = 0; j < cols - 1; j++) { const o = at + i * w + j * 6; id[i * cols + j] = I[o]; id[i * cols + j + 1] = I[o + 1]; id[(i + 1) * cols + j] = I[o + 2]; id[(i + 1) * cols + j + 1] = I[o + 4]; }
-    if (tip) id.fill(I[at + (body - 1) * w + 2], body * cols); // a blade that runs out to a point
+  const P = g.position, C = g.color, cs = g.colorSize || 3, out = [], G = g.grids || [];
+  for (let q = 0; q < G.length; q += 5) {
+    const { at, rows, cols, id, n } = gridIds(g, q), said = G[q + 4];
     const d = (a, b) => hyp(P[a * 3] - P[b * 3], P[a * 3 + 1] - P[b * 3 + 1], P[a * 3 + 2] - P[b * 3 + 2]), mid = (cols - 1) >> 1, X = new Float32Array(rows), W = new Float32Array(rows); let wide = 0;
     for (let i = 0; i < rows; i++) { if (i) X[i] = X[i - 1] + (d(id[i * cols + mid], id[(i - 1) * cols + mid]) + d(id[i * cols], id[(i - 1) * cols]) + d(id[i * cols + cols - 1], id[(i - 1) * cols + cols - 1])) / 3; for (let j = 1; j < cols; j++) W[i] += d(id[i * cols + j], id[i * cols + j - 1]); wide = Math.max(wide, W[i]); }
     const L = X[rows - 1], m = rows >> 1, closed = cols > 3 && d(id[m * cols], id[m * cols + cols - 1]) < 1e-7 && W[m] > 1e-7, c = id[m * cols + mid] * cs, green = C[c + 1] >= C[c] && C[c + 1] > C[c + 2] * 1.3;
-    const kind = closed ? (L > wide * 0.9 ? 3 : 4) : wide < L * 0.05 || (green && (wide < 0.006 || wide < L * 0.17)) ? 5 : green ? 1 : 2, bent = kind === 5 && wide < 0.012, n = (body - 1) * w + tip * (cols - 1) * 3;
+    const kind = said === 2 ? 2 : said === 3 || said === 4 ? said : said === 6 ? 4 : closed ? (L > wide * 0.9 ? 3 : 4) : wide < L * 0.05 || (green && (wide < 0.006 || wide < L * 0.17)) ? 5 : green ? 1 : 2, bent = kind === 5 && wide < 0.012;
     out.push({ at, n, bent, rows, cols, id, X, W, L, wide, closed, kind, along: (s) => Math.max(1, Math.min(8, Math.ceil(L / (rows - 1) / (kind === 3 ? s * 5 : s)))), across: (s) => Math.max(1, Math.min(closed ? 3 : 8, Math.ceil(wide / (cols - 1) / s))) });
   }
   return out;
 }
 function build(g, plan, seg) {
-  const P = g.position, N0 = g.normal, C = g.color, cs = g.colorSize || 3, W4 = g.wind, I = g.index, glow = g.extra?.glow?.[0], lc = g.extra?.leafc?.[0], rng = makeRng(7), used = new Uint8Array(I.length);
-  const pos = [], nrm = [], col = [], win = [], srf = [], mor = [], cno = [], glo = [], idx = [], runs = []; let n = 0;
+  const P = g.position, N0 = g.normal, C = g.color, cs = g.colorSize || 3, W4 = g.wind, I = g.index, glow = g.extra?.glow?.[0], lc = g.extra?.leafc?.[0], uv0 = g.uv, rng = makeRng(7), used = new Uint8Array(I.length);
+  const pos = [], nrm = [], col = [], win = [], srf = [], mor = [], cno = [], glo = [], tex = [], idx = [], runs = []; let n = 0;
   for (const q of plan) {
     runs.push(idx.length);
     used.fill(1, q.at, q.at + q.n);
-    const { rows, cols, id, closed, kind, L } = q, A = q.along(seg), B = q.across(seg), R = (rows - 1) * A, S = (cols - 1) * B, first = n, seed = rng() * 100, flat = kind === 1 || kind === 2 || kind === 5, endW = q.W[rows - 1] / 2, blunt = kind === 2 && endW > q.wide * 0.05, wAt = (r0) => { const i = Math.min(rows - 2, Math.floor(r0 / A)), u = r0 / A - i; return mixv(q.W[i], q.W[i + 1], u) / 2; };
+    const { rows, cols, id, closed, kind, L } = q, A = q.along(seg), B = q.across(seg), R = (rows - 1) * A, S = (cols - 1) * B, first = n, seed = rng() * 100, flat = kind === 1 || kind === 2 || kind === 5, endW = q.W[rows - 1] / 2, blunt = kind === 2 && !uv0 && endW > q.wide * 0.05, wAt = (r0) => { const i = Math.min(rows - 2, Math.floor(r0 / A)), u = r0 / A - i; return mixv(q.W[i], q.W[i + 1], u) / 2; };
     const ctl = (i, j, k) => { // a control point, continued past the edges (or round, on a closed one)
       if (closed) j = ((j % (cols - 1)) + cols - 1) % (cols - 1); let a = 0, b = 0, ii = i, jj = j; if (i < 0) { a = 1; ii = 0; } else if (i >= rows) { a = -1; ii = rows - 1; } if (j < 0) { b = 1; jj = 0; } else if (j >= cols) { b = -1; jj = cols - 1; }
       const v = P[id[ii * cols + jj] * 3 + k]; return a || b ? 2 * v - P[id[(ii + a) * cols + jj + b] * 3 + k] : v; };
@@ -50,7 +55,7 @@ function build(g, plan, seg) {
         for (let k = 0; k < 3; k++) grid[o + k] = mixv(grid[m0 + k], grid[o + k], cut) + end[k] * lift;
         grid[o + 1] += rim * wAt(r) * 0.06 * (Math.sin(s * 23 + t * 9 + seed) * 0.6 + Math.sin(s * 41 - t * 15 + seed * 1.7) * 0.4);
       } }
-    if (kind === 2 && rows > 3) for (let r = 0; r <= R; r++) { const i = Math.round(r / A), m = id[i * cols + ((cols - 1) >> 1)] * 3, s = r / R, k0 = 0.16 * sm(0.05, 0.45, s) * (1 - s * 0.15); for (let c = 0; c <= S; c++) { const o = (r * (S + 1) + c) * 3, t = (c / S) * 2 - 1, w = Math.min(wAt(r), L * 0.3) * k0 * t; for (let k = 0; k < 3; k++) grid[o + k] += N0[m + k] * w; } } // one edge over the next petal, the other under the last: petals lie like roof tiles and no longer run through each other
+    if (kind === 2 && rows > 3 && !uv0) for (let r = 0; r <= R; r++) { const i = Math.round(r / A), m = id[i * cols + ((cols - 1) >> 1)] * 3, s = r / R, k0 = 0.16 * sm(0.05, 0.45, s) * (1 - s * 0.15); for (let c = 0; c <= S; c++) { const o = (r * (S + 1) + c) * 3, t = (c / S) * 2 - 1, w = Math.min(wAt(r), L * 0.3) * k0 * t; for (let k = 0; k < 3; k++) grid[o + k] += N0[m + k] * w; } } // one edge over the next petal, the other under the last: petals lie like roof tiles and no longer run through each other
     const at = (r, c) => (r * (S + 1) + c) * 3;
     for (let r = 0; r <= R; r++) { const i = Math.min(rows - 2, Math.floor(r / A)), u = r / A - i, xm = mixv(q.X[i], q.X[i + 1], u), wm = mixv(q.W[i], q.W[i + 1], u);
       for (let c = 0; c <= S; c++) { const j = Math.min(cols - 2, Math.floor(c / B)), v = c / B - j, o = at(r, c), a = id[i * cols + j], b = id[i * cols + j + 1], d = id[(i + 1) * cols + j], e = id[(i + 1) * cols + j + 1];
@@ -59,13 +64,13 @@ function build(g, plan, seg) {
         const r0 = Math.max(0, r - 1), r1 = Math.min(R, r + 1), c0 = closed ? (c === 0 ? S - 1 : c - 1) : Math.max(0, c - 1), c1 = closed ? (c === S ? 1 : c + 1) : Math.min(S, c + 1), du = [0, 1, 2].map((k) => grid[at(r1, c) + k] - grid[at(r0, c) + k]), dv = [0, 1, 2].map((k) => grid[at(r, c1) + k] - grid[at(r, c0) + k]);
         let nx = dv[1] * du[2] - dv[2] * du[1], ny = dv[2] * du[0] - dv[0] * du[2], nz = dv[0] * du[1] - dv[1] * du[0], l = hyp(nx, ny, nz); const cn = [pick(N0, 3, 0), pick(N0, 3, 1), pick(N0, 3, 2)], cl = hyp(...cn) || 1; for (let k = 0; k < 3; k++) cn[k] /= cl;
         if (l < 1e-16 || q.bent) [nx, ny, nz, l] = [...cn, 1]; else if (nx * cn[0] + ny * cn[1] + nz * cn[2] < 0) l = -l;
-        pos.push(grid[o], grid[o + 1], grid[o + 2]); nrm.push(nx / l, ny / l, nz / l); cno.push(...cn); col.push(pick(C, cs, 0), pick(C, cs, 1), pick(C, cs, 2)); win.push(pick(W4, 4, 0), pick(W4, 4, 1), pick(W4, 4, 2), pick(W4, 4, 3)); if (glow) glo.push(pick(glow, 3, 0), pick(glow, 3, 1), pick(glow, 3, 2));
+        pos.push(grid[o], grid[o + 1], grid[o + 2]); nrm.push(nx / l, ny / l, nz / l); cno.push(...cn); col.push(pick(C, cs, 0), pick(C, cs, 1), pick(C, cs, 2)); win.push(pick(W4, 4, 0), pick(W4, 4, 1), pick(W4, 4, 2), pick(W4, 4, 3)); if (glow) glo.push(pick(glow, 3, 0), pick(glow, 3, 1), pick(glow, 3, 2)); if (uv0) tex.push(pick(uv0, 2, 0), pick(uv0, 2, 1));
         const t = (c / S) * 2 - 1, an = t * Math.PI; srf.push(kind === 4 ? xm * Math.cos(an) : xm, kind === 4 ? xm * Math.sin(an) : t * wm * 0.5, flat ? r / R : -1, t); mor.push(pick(P, 3, 0) - grid[o], pick(P, 3, 1) - grid[o + 1], pick(P, 3, 2) - grid[o + 2], kind + Math.min(0.95, kind === 4 ? q.wide * 0.16 : wm * 0.5)); n++;
       } }
     for (let r = 0; r < R; r++) for (let c = 0; c < S; c++) { const a = first + r * (S + 1) + c, b = a + 1, d = a + S + 1, e = d + 1; idx.push(a, b, d, b, e, d); }
   }
   // what was not a grid (cut leaves, torn ones) keeps its triangles and only learns where on its surface each corner sits
-  runs.push(idx.length); const rest = new Map(), take = (i) => { let k = rest.get(i); if (k === undefined) { rest.set(i, k = n++); pos.push(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]); nrm.push(N0[i * 3], N0[i * 3 + 1], N0[i * 3 + 2]); cno.push(N0[i * 3], N0[i * 3 + 1], N0[i * 3 + 2]); col.push(C[i * cs], C[i * cs + 1], C[i * cs + 2]); win.push(W4[i * 4], W4[i * 4 + 1], W4[i * 4 + 2], W4[i * 4 + 3]); if (glow) glo.push(glow[i * 3], glow[i * 3 + 1], glow[i * 3 + 2]); srf.push(0, 0, -1, 0); mor.push(0, 0, 0, 1); } return k; };
+  runs.push(idx.length); const rest = new Map(), take = (i) => { let k = rest.get(i); if (k === undefined) { rest.set(i, k = n++); pos.push(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]); nrm.push(N0[i * 3], N0[i * 3 + 1], N0[i * 3 + 2]); cno.push(N0[i * 3], N0[i * 3 + 1], N0[i * 3 + 2]); col.push(C[i * cs], C[i * cs + 1], C[i * cs + 2]); win.push(W4[i * 4], W4[i * 4 + 1], W4[i * 4 + 2], W4[i * 4 + 3]); if (glow) glo.push(glow[i * 3], glow[i * 3 + 1], glow[i * 3 + 2]); if (uv0) tex.push(uv0[i * 2], uv0[i * 2 + 1]); srf.push(0, 0, -1, 0); mor.push(0, 0, 0, 1); } return k; };
   const tri = []; for (let t = 0; t < I.length; t += 3) if (!used[t]) { const a = I[t], b = I[t + 1], c = I[t + 2]; idx.push(take(a), take(b), take(c)); tri.push(a, b, c); }
   if (tri.length && lc) { // one blade = one connected piece; how many metres its 0…1 stand for comes from its own triangles
     const up = new Map(), root = (x) => { while (up.get(x) !== x) { up.set(x, up.get(up.get(x))); x = up.get(x); } return x; }; for (const v of tri) if (!up.has(v)) up.set(v, v); for (let t = 0; t < tri.length; t += 3) { const a = root(tri[t]); up.set(root(tri[t + 1]), a); up.set(root(tri[t + 2]), a); }
@@ -75,7 +80,7 @@ function build(g, plan, seg) {
   }
   const F = (a) => new Float32Array(a);
   const pieces = []; runs.push(idx.length); for (let q = 0; q < runs.length - 1; q++) for (let a = runs[q]; a < runs[q + 1]; a += 1152) { const e = Math.min(runs[q + 1], a + 1152), lo = [9e9, 9e9, 9e9], hi = [-9e9, -9e9, -9e9]; for (let i = a; i < e; i++) for (let k = 0; k < 3; k++) { const v = pos[idx[i] * 3 + k]; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; } const c = [0, 1, 2].map((k) => (lo[k] + hi[k]) / 2); pieces.push(a, e, ...c, hyp(hi[0] - c[0], hi[1] - c[1], hi[2] - c[2])); } // spheres round short runs of triangles, so a ray looks at few of them
-  return { position: F(pos), normal: F(nrm), color: F(col), wind: F(win), index: new Uint32Array(idx), height: g.height, pieces: F(pieces), extra: { surf: [F(srf), 4], mpos: [F(mor), 4], cnor: [F(cno), 3], ...(glow ? { glow: [F(glo), 3] } : {}) } };
+  return { position: F(pos), normal: F(nrm), color: F(col), wind: F(win), index: new Uint32Array(idx), height: g.height, ...(uv0 ? { uv: F(tex) } : {}), pieces: F(pieces), extra: { surf: [F(srf), 4], mpos: [F(mor), 4], cnor: [F(cno), 3], ...(glow ? { glow: [F(glo), 3] } : {}) } };
 }
 
 // hairs and pollen on the part of a fine plant that lies within R of a point. Which hairs there are depends only on the

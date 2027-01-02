@@ -125,7 +125,7 @@ export async function exportAsset() {
     const lodIdx = a.lods.map((_, i) => i);
     a.pp = opt.pivotPainter && a.pivots ? pivotData(a.pivots) : null;
     loopBaked = false;
-    await Promise.all(parallaxMaterials(a).map((m) => m.userData.pom.ready).filter(Boolean)); // the full-size skins and bark, before anything is written
+    await Promise.all([...parallaxMaterials(a).map((m) => m.userData.pom.ready), ...a.lods.flat().flatMap((p) => [].concat(p.materials)).map((m) => m?.userData?.sheet?.ready)].filter(Boolean)); // the full-size skins and bark, before anything is written
     const files = [{ name: `${name}.glb`, data: await glbOf(sceneFor({ ...a, name }, lodIdx)) }];
     if (a.extraFiles) try { files.push(...await a.extraFiles(name)); } catch (e) { console.error(e); toast(`Extra export files skipped: ${e.message}`, true); } // v20: e.g. the alien tab's _alive.glb
     if (opt.splitLods && lodIdx.length > 1) for (const i of lodIdx) files.push({ name: `${name}_LOD${i}.glb`, data: await glbOf(sceneFor({ ...a, name }, [i])) });
@@ -157,6 +157,11 @@ export async function exportAsset() {
     }
     const pom = parallaxMaterials(a);
     await Promise.all(pom.map((m) => m.userData.pom.ready).filter(Boolean)); // full-resolution bark (worker) before writing
+    const skins = new Set(); for (const p of a.lods.flat()) for (const m of [].concat(p.materials)) if (m?.userData?.sheet) skins.add(m);
+    if (skins.size) { // v44 flowers: the same maps as files (colour, normal and the packed map are also inside the GLB)
+      manifest.textures = [];
+      for (const m of skins) { const S = m.userData.sheet.maps, f = (k) => `textures/${name}_${m.name}_${k}.png`, all = { albedo: S.albedo, normal_gl: S.normal, roughness: S.roughness, ao: S.ao, height: S.height, packed: S.orm }; for (const [k, c] of Object.entries(all)) files.push({ name: f(k), data: await pngOf(c) }); manifest.textures.push({ material: m.name, size: [S.W, S.H], ...Object.fromEntries(Object.keys(all).map((k) => [k, f(k)])), note: 'albedo multiplies COLOR_0. packed: R = shade (AO), G = roughness, B = light that comes through (use as thickness-inverse / transmission mask)' }); }
+    }
     if (pom.length) {
       manifest.parallax = [];
       for (const m of pom) {
