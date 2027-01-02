@@ -10,6 +10,7 @@ import * as THREE from 'three';
 import { windU } from './shading.js';
 import { camera, renderer, assetRoot, frameHooks } from './viewport.js';
 import { leafAtlasCanvas } from '../textures.js';
+import { MICRO } from './microglsl.js';
 import { leafDetail, barkFineCanvas, oneLeafEach } from '../core/leafpaint.js';
 
 // ---- v36 painting off the page (leafworker.js). sheets(job, args) → [{ W, H, data }], rows bottom first
@@ -18,6 +19,7 @@ const pixels = (c) => { const W = c.width, H = c.height, d = c.getContext('2d').
 async function onPage(job, args) { // no worker here: the same work in small steps between frames
   if (job === 'skin' || job === 'flesh') { const m = await import('../core/producetex.js'); return job === 'skin' ? m.skinArrays(args[0], 256) : m.fleshArrays(args[0], 256, args[2]); }
   if (job === 'fungus') return (await import('../core/fungitex.js')).fungusArrays(args[0], 512);
+  if (job === 'fine') { const { fineGeom } = await import('../core/fine.js'), f = fineGeom(args[0]); onPage.fine ??= new Map(); onPage.fine.set(args[1], f); return f; } if (job === 'hairs') { const f = onPage.fine?.get(args[0]); return f ? (await import('../core/fine.js')).hairsNear(f, ...args.slice(1)) : null; }
   if (job === 'bark') return [pixels(await barkFineCanvas(breath()))]; if (job === 'detail') return [pixels(await leafDetail(...args, breath()))];
   const rest = breath(), a = leafAtlasCanvas(...args), b = a.leafCoords; await rest(); await oneLeafEach(b, rest); const p = pixels(a); await rest(); return [p, pixels(b)];
 }
@@ -89,9 +91,12 @@ const MAP = `
         bool wood = L.g > 0.81; vec2 q = L.gr, qx = dFdx(q), qy = dFdy(q); float jump = max(max(abs(qx.x), abs(qx.y)), max(abs(qy.x), abs(qy.y))), on = nK * (1.0 - smoothstep(0.06, 0.16, jump));
         qx = clamp(qx, -0.16, 0.16); qy = clamp(qy, -0.16, 0.16);
         vec3 D = textureGrad(uLeafDet, q, qx, qy).rgb; if (!wood) leafThin = 1.0 - 0.6 * D.b * on;
-        dH = vec2(textureGrad(uLeafDet, q + qx, qx, qy).r - D.x, textureGrad(uLeafDet, q + qy, qx, qy).r - D.x) * on * uNear.w * (wood ? 3.2 : 1.0) / max(length(gv), 1e-4);
+        dH = vec2(textureGrad(uLeafDet, q + qx, qx, qy).r - D.x, textureGrad(uLeafDet, q + qy, qx, qy).r - D.x) * on * smoothstep(0.012, 0.04, foot) * uNear.w * (wood ? 3.2 : 1.0) / max(length(gv), 1e-4);
         nt.rgb *= 1.0 + (D.y - 0.5) * 0.9 * on; nRough = 1.0 - 0.1 * on * D.x;
+        float pm = max(length(px), length(py)); if (!wood && pm < 0.0004) { vec2 G = vec2(0.0), g1 = ux * uCardM, g2 = uy * uCardM; float al = 1.0, rg = 1.0, th = 1.0; vec3 add = vec3(0.0); micro(uvh * uCardM, -1.0, 0.0, nt.g > nt.r * 0.9 && nt.g > nt.b ? 1.0 : 2.0, 0.01, pm, G, al, rg, th, add); // v43 the net between the veins and the skin itself
+          nt.rgb = mix(nt.rgb, nt.rgb * al + add * 0.4, on); leafThin *= mix(1.0, th, on); dH -= vec2(dot(G, g1), dot(G, g2)) * on; }
       }
+      else if (nt.a > 0.5 && max(length(px), length(py)) < 0.0006) { vec2 G = vec2(0.0), g1 = ux * uCardM, g2 = uy * uCardM; float al = 1.0, rg = 1.0, th = 1.0; vec3 add = vec3(0.0); micro(uvh * uCardM, -1.0, 0.0, 2.0, 0.01, max(length(px), length(py)), G, al, rg, th, add); nt.rgb *= mix(1.0, al, nK); dH = -vec2(dot(G, g1), dot(G, g2)) * nK; } // v43 petals painted on a card
       nt.a *= step(eD, edgeOn + (1.0 - nK));
       tex = mix(tex, nt, nK);
     }
@@ -99,13 +104,13 @@ const MAP = `
   }
 #endif`;
 export function closeLeaf(mat, spec) { // spec: { atlas: the arguments of leafAtlasCanvas, kind, leafShape, far, card, depth }
-  const U = { uNearMap: { value: null }, uLeafMap: { value: null }, uLeafDet: { value: null }, uNear: { value: new THREE.Vector4(0, spec.far, spec.depth ?? 0.03, 0.0009) } };
+  const U = { uNearMap: { value: null }, uLeafMap: { value: null }, uLeafDet: { value: null }, uNear: { value: new THREE.Vector4(0, spec.far, spec.depth ?? 0.03, 0.0009) }, uCardM: { value: 2 * spec.card } };
   mat.defines = { ...mat.defines, LEAF_CLOSE: '' };
   const st = { ...spec, U, state: 'far', fade: 0 }, prev = mat.onBeforeCompile, key = mat.customProgramCacheKey;
   mat.userData.closeUp = st; mat.addEventListener('dispose', () => resetClose(mat)); // v35: another species, and this one's close-up sheets go
   mat.onBeforeCompile = (sh, r) => {
     prev.call(mat, sh, r); Object.assign(sh.uniforms, U, { uCloseUp: windU.uCloseUp });
-    sh.fragmentShader = HEAD + sh.fragmentShader.replace('#include <map_fragment>', MAP).replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor *= nRough;').replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n  if (dH != vec2(0.0)) normal = leafBump(-vViewPosition, normal, dH, faceDirection);');
+    sh.fragmentShader = HEAD + 'uniform float uCardM;\n' + MICRO + sh.fragmentShader.replace('#include <map_fragment>', MAP).replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor *= nRough;').replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n  if (dH != vec2(0.0)) normal = leafBump(-vViewPosition, normal, dH, faceDirection);');
   };
   mat.customProgramCacheKey = () => key.call(mat) + '-close';
   mat.addEventListener('dispose', () => { for (const k of ['uNearMap', 'uLeafMap']) U[k].value?.dispose(); st.state = 'gone'; });

@@ -98,6 +98,7 @@ export function blade(M, o) {
     }
     ids.push(row);
   }
+  if (!(holes > 0 && cols >= 5)) M.sheet?.(rows, cols);
   for (let i = 0; i < rows - 1; i++) for (let j = 0; j < cols - 1; j++) {
     if (holes > 0 && cols >= 5 && j > 0 && j < cols - 2 && i > 0 && i < rows - 2 && hash(i, j) < holes) continue;
     M.idx.push(ids[i][j], ids[i][j + 1], ids[i + 1][j], ids[i][j + 1], ids[i + 1][j + 1], ids[i + 1][j]);

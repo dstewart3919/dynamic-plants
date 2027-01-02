@@ -57,6 +57,7 @@ function blade(M, base, out, len, wid, P, rng, lod, ph, cBase, cTip, isStalk, NO
       rows.push([vtx(L0, scalec(col, 1.07), nL), vtx(mid, mixc(col, scalec(col, 0.8), 0.6), n), vtx(R0, scalec(col, 1.07), nR)]);
     } else rows.push([vtx(L0, scalec(col, 0.97), nL), vtx(R0, col, nR)]);
   }
+  M.sheet(segs, rows[0].length, 1);
   for (let i = 0; i < segs - 1; i++) {
     const A = rows[i], B = rows[i + 1];
     for (let j = 0; j < A.length - 1; j++) M.idx.push(A[j], A[j + 1], B[j], A[j + 1], B[j + 1], B[j]);

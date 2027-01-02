@@ -29,7 +29,7 @@ export const camera = new THREE.PerspectiveCamera(42, 1, 0.01, 500);
 camera.position.set(6, 4, 8);
 export const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
-controls.zoomToCursor = true; controls.minDistance = 0.06; // v27: zoom goes to what you point at (or pinch), so you can get right up to a leaf
+controls.zoomToCursor = true; controls.minDistance = 0.03; // v27: zoom goes to what you point at (or pinch), so you can get right up to a leaf
 export const sun = new THREE.DirectionalLight(0xfff1dc, 1.6);
 sun.position.set(6, 12, 5); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.02;
 scene.add(sun, new THREE.HemisphereLight(0xbfd6ff, 0x3a2e22, 0.45));
@@ -77,7 +77,7 @@ export const touch = { on: false, over: false };
     if (!dbl || !controls.enabled || window.__destruct?.blast || window.__superzoom) return; // quick taps are blasts in that mode
     const r = canvas.getBoundingClientRect(); ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1); rc.setFromCamera(ndc, camera);
     const h = rc.intersectObject(assetRoot, true)[0]; if (!h) return;
-    fly = { t: 0, a: camera.position.clone(), ta: controls.target.clone(), tb: h.point.clone(), b: h.point.clone().addScaledVector(rc.ray.direction, -Math.max(0.3, h.distance * 0.3)) };
+    fly = { t: 0, a: camera.position.clone(), ta: controls.target.clone(), tb: h.point.clone(), b: h.point.clone().addScaledVector(rc.ray.direction, -Math.max(0.012, h.distance * (h.distance > 1 ? 0.3 : 0.35))) };
   });
   flyStep = (dt) => { if (!fly) return; fly.t = Math.min(1, fly.t + dt / 0.6); const k = fly.t * fly.t * (3 - 2 * fly.t); camera.position.lerpVectors(fly.a, fly.b, k); controls.target.lerpVectors(fly.ta, fly.tb, k); if (fly.t >= 1) fly = null; };
 }

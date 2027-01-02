@@ -5,6 +5,7 @@ import { state } from './state.js';
 import { assetRoot, camera, controls, sun, frameHooks, groundDisc, shadowsNow, shadowPace, placeSun } from './viewport.js';
 import { texFrom, windU, farMaterial } from './shading.js';
 import { toGeometry, triCount, vertCount, trisOf, nearFirst } from './geometry.js';
+import { closeOpt } from './leafclose.js';
 import { spriteOpt, bakeSprite, spriteKey } from './bake.js';
 import { checkerCanvas } from '../textures.js';
 import { showWeather } from './weather.js';
@@ -44,7 +45,7 @@ export function showAsset({ frame = false } = {}) {
     } else mesh = new THREE.Mesh(toGeometry(part.geom), mat);
     if (!state.checker && !Array.isArray(mat) && mat.userData?.depthMat) mesh.customDepthMaterial = mat.userData.depthMat;
     mesh.castShadow = !part.noShadow && !(light && li < 2); mesh.receiveShadow = true; mesh.name = part.name;
-    mesh.onBeforeRender = keepFor(grp); if (part.geom.items) mesh.userData.hang = part; if (part.role === 'hair') mesh.userData.hair = true;
+    mesh.onBeforeRender = keepFor(grp); if (li === 0 && part.instances && part.geom.grids?.length && !state.checker && !state.wire && mat.userData?.windAmp && !mat.map) mesh.userData.plain = part.geom; if (part.geom.items) mesh.userData.hang = part; if (part.role === 'hair') mesh.userData.hair = true;
     grp.add(mesh); if (li < 2 && part.role === 'cards' && !part.instances && part.geom.index?.length > 1500 && !state.wire) setTimeout(() => { if (mesh.parent && grp.parent && state.asset === a) nearFirst(mesh, part.geom); }, 350); // v41, once the sliders are still
   }
   if (light && li < 2) for (const part of a.shadowParts()) { const m = shadowOnly(new THREE.Mesh(toGeometry(part.geom), part.materials)); m.customDepthMaterial = [].concat(part.materials)[0]?.userData?.depthMat; m.name = `shadow_${part.name}`; grp.add(m); }
@@ -63,6 +64,24 @@ export function showAsset({ frame = false } = {}) {
   updateStats();
   refreshLodButtons();
 }
+// ---- v43 plants beside the camera: a cheap look, six times a second, at which ones are within reach; only then is the close-up level fetched
+let nearPlane = 0.02, farPlane = 500; const REACH = 0.34; let macro = null, macroOn = false, nearBy = [], lookIn = 0; const spotM = new THREE.Matrix4(), pNear = new THREE.Vector3();
+function nearest(c) {
+  const a = state.asset, b = a?.bounds, L = [], o = 0.5; if (!closeOpt.on || !b || spriteOpt.view || c.x < b.min[0] - o || c.x > b.max[0] + o || c.y > b.max[1] + o || c.z < b.min[2] - o || c.z > b.max[2] + o) return L;
+  for (const grp of lodView.groups) if (grp.visible) for (const m of grp.children) {
+    const g = m.userData.plain; if (!g) continue; const P = g.position, skip = Math.max(1, Math.floor(P.length / 270)) * 3; if (!g.wide) { let q = 0; for (let i = 0; i < P.length; i += 3) q = Math.max(q, P[i] * P[i] + P[i + 2] * P[i + 2]); g.wide = Math.sqrt(q); }
+    for (let i = 0; i < m.count; i++) {
+      const held = macro?.probe?.slots.get(`${m.uuid}:${i}`); if (held) spotM.copy(held.m); else m.getMatrixAt(i, spotM); const e = spotM.elements, k = Math.hypot(e[0], e[1], e[2]); if (!k || Math.hypot(c.x - e[12], c.z - e[14]) > g.wide * k + REACH || c.y > e[13] + g.height * k + REACH) continue;
+      let d = 9; for (let v = 0; v < P.length; v += skip) d = Math.min(d, pNear.fromArray(P, v).applyMatrix4(spotM).distanceToSquared(c)); d = Math.sqrt(d); if (d < REACH) L.push({ mesh: m, i, d });
+    }
+  }
+  return L.sort((x, y) => x.d - y.d);
+}
+frameHooks.push((dt) => {
+  if ((lookIn -= dt) < 0) { lookIn = 0.16; nearBy = nearest(camera.position); if (nearBy.length && !macro) { macro = {}; import('./macro.js').then((m) => { macro = m; }).catch(() => { macro = null; }); } }
+  if (macro?.macroFrame && (nearBy.length || macroOn)) macroOn = macro.macroFrame(dt, nearBy);
+  if (!window.__superzoom || controls.enabled) { const d = Math.min(camera.position.distanceTo(controls.target), macroOn ? macro.depth() : 9), n = Math.max(0.0003, Math.min(nearPlane, d * 0.3)); const f = Math.max(farPlane, camera.position.distanceTo(controls.target) * 3); if (Math.abs(n / camera.near - 1) > 0.15 || Math.abs(f / camera.far - 1) > 0.3) { camera.near = n; camera.far = f; camera.updateProjectionMatrix(); } } // nothing right in front of you is cut away, nor what you zoom out from
+});
 // ---- auto LOD by distance with a dithered cross-fade (v17) ----
 // The shown LOD follows the asset's height on screen (LOD0 > 55 %, LOD1 > 28 %, LOD2 > 12 %, then the last LOD); a
 // switch fades over 0.35 s by screen-door dithering (both LODs drawn, complementary dither ranges), as an engine's
@@ -99,7 +118,7 @@ export function frameAsset() {
   controls.target.copy(c);
   const dir = new THREE.Vector3(0.75, 0.42, 1).normalize();
   camera.position.copy(c).addScaledVector(dir, (r / Math.sin((camera.fov * Math.PI) / 360)) * 1.05);
-  camera.near = Math.max(r < 0.5 ? 0.002 : 0.01, Math.min(r / 100, 0.02)); camera.far = r * 200; camera.updateProjectionMatrix();
+  camera.near = nearPlane = Math.max(r < 0.5 ? 0.002 : 0.01, Math.min(r / 100, 0.02)); camera.far = farPlane = r * 200; camera.updateProjectionMatrix();
   sun.shadow.camera.left = sun.shadow.camera.bottom = -r * 1.6; sun.shadow.camera.right = sun.shadow.camera.top = r * 1.6;
   placeSun(c, r);
   groundDisc.scale.setScalar(Math.max(1, r / 25));

@@ -25,7 +25,7 @@
 <link rel="modulepreload" href="js/app/geometry.js">
 <link rel="modulepreload" href="js/core/crown.js">
 <link rel="modulepreload" href="js/core/leafoutline.js">
-<link rel="modulepreload" href="js/app/bake.js">
+<link rel="modulepreload" href="js/app/leafclose.js">
 <link rel="modulepreload" href="js/textures.js">
 <link rel="modulepreload" href="js/core/rng.js">
 <link rel="modulepreload" href="js/core/texgen.js">
@@ -35,6 +35,9 @@
 <link rel="modulepreload" href="js/core/leafmesh.js">
 <link rel="modulepreload" href="js/core/mesh.js">
 <link rel="modulepreload" href="js/core/limbweld.js">
+<link rel="modulepreload" href="js/app/microglsl.js">
+<link rel="modulepreload" href="js/core/leafpaint.js">
+<link rel="modulepreload" href="js/app/bake.js">
 <link rel="modulepreload" href="js/app/weather.js">
 <link rel="modulepreload" href="js/app/forest.js">
 <link rel="modulepreload" href="js/app/combine.js">
@@ -55,8 +58,6 @@
 <link rel="modulepreload" href="js/app/cardtrim.js">
 <link rel="modulepreload" href="js/core/solidleaf.js">
 <link rel="modulepreload" href="js/app/produce.js">
-<link rel="modulepreload" href="js/app/leafclose.js">
-<link rel="modulepreload" href="js/core/leafpaint.js">
 <link rel="modulepreload" href="js/core/producetex.js">
 <link rel="modulepreload" href="js/core/produce.js">
 <link rel="modulepreload" href="js/app/destruct.js">
@@ -138,7 +139,7 @@
   .thumbs canvas { background: repeating-conic-gradient(#2a2f36 0 25%, #1e2228 0 50%) 0 0 / 12px 12px; border-radius: 4px; border: 1px solid var(--line); }
   .thumbs figcaption { font: 10px var(--mono); color: var(--dim); }
   #stats { white-space: pre-line; }
-  #view:has(#growBar) #stats { display: none; }
+  #view:has(#growBar) #stats, #view:has(#nearBar:not([hidden])) #stats { display: none; }
   #growBar { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; width: min(460px, 92%); background: rgba(23,26,31,.9); border: 1px solid var(--line); border-radius: 9px; padding: 7px 10px; z-index: 5; }
   #growBar input { flex: 1; min-width: 60px; accent-color: var(--accent2); }
   #growBar button { background: none; border: 1px solid var(--line); color: var(--text); font: 500 12px var(--mono); padding: 5px 9px; border-radius: 6px; cursor: pointer; white-space: nowrap; }

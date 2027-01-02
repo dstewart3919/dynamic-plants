@@ -41,7 +41,8 @@ function pick(nx, ny) {
 }
 const brownish = ([r, g, b]) => r > g && g > b && ((r - b) / r < 0.55 || r < 120);
 function worldFor(h, rgb) { // by what the part is, then by its colour; '' = nothing this tool knows the inside of
-  const m = matOf(h), cut = window.__destruct?.on && window.__destruct.src, tab = state.tab, name = `${state.asset?.name || ''}`.toLowerCase(), part = `${h.object.name} ${m.name || ''}`.toLowerCase(), [r, g, b] = rgb, hi = Math.max(r, g, b), lo = Math.min(r, g, b), sat = hi ? (hi - lo) / hi : 0;
+  const G0 = h.object.geometry.attributes, m = matOf(h), cut = window.__destruct?.on && window.__destruct.src, tab = state.tab, name = `${state.asset?.name || ''}`.toLowerCase(), part = `${h.object.name} ${m.name || ''}`.toLowerCase(), [r, g, b] = rgb, hi = Math.max(r, g, b), lo = Math.min(r, g, b), sat = hi ? (hi - lo) / hi : 0;
+  if (G0.mpos) { const k = Math.floor(G0.mpos.getW(h.face.a)); if (k === 3) return 'stem'; if (k === 5) return 'blade'; if (k === 1) return 'leaf'; if (k === 2 || k === 4) return tab === 'mushrooms' ? 'fungus' : 'petal'; } // the close-up level knows what it is made of
   const green = g >= r * 0.98 && g > b * 1.04, brown = brownish(rgb), warm = r > g && g > b * 1.02 && sat > 0.3, G = h.object.geometry.attributes;
   if (cut) { if (m === cut.wood) return cut.a?.produce ? 'fruit' : 'wood'; if (m === cut.bark) return cut.a?.produce ? 'fruit' : 'bark'; }
   if (tab === 'mushrooms') return 'fungus'; if (/lichen|old man/.test(name)) return 'lichen'; if (tab === 'underwater') return /coral|anemone|sponge|sea fan|gorgon/.test(name) ? '' : 'algae';
@@ -161,15 +162,15 @@ function what(nx, ny) { // the hit and its world; the colour is the one on scree
   const h = pick(nx, ny); if (!h) return null; const gl3 = renderer.getContext(), c = new Uint8Array(4); gl3.bindFramebuffer(gl3.FRAMEBUFFER, null); gl3.readPixels(Math.floor(((nx + 1) / 2) * gl3.drawingBufferWidth), Math.floor(((ny + 1) / 2) * gl3.drawingBufferHeight), 1, 1, gl3.RGBA, gl3.UNSIGNED_BYTE, c);
   const t = texel(matOf(h).map, h.uv); return { h, key: worldFor(h, t && (/card|leaf|leaves|canopy/.test(`${h.object.name} ${matOf(h).name || ''}`) || !h.object.geometry.attributes.color) ? t : c) };
 }
-async function enter(nx, ny) {
+async function enter(nx, ny, stay = 0) { // stay: the camera is already this near; go on from there
   frame(); const { h, key } = what(nx, ny) || {}; if (!key) { toast(h ? 'Super zoom knows plants and mushrooms, not what this is made of.' : 'Nothing there. Tap a leaf, the bark, a flower or a fruit.'); return; } busy = true;
   try {
     const gl3 = renderer.getContext();
     Z ||= build(); if (!Z) { toast('Super zoom needs WebGL 2, which this browser does not offer.', true); return; } Z.key = key; Z.w = WORLDS[key]; prog(key);
     const n = h.face.normal.clone(), M = h.object.matrixWorld.clone(); if (h.instanceId !== undefined) { const I = new THREE.Matrix4(); h.object.getMatrixAt(h.instanceId, I); M.multiply(I); } n.transformDirection(M); if (n.dot(rc.ray.direction) > 0) n.negate();
-    const at = h.point.clone(), ext = new THREE.Box3().setFromObject(plant()).getSize(new THREE.Vector3()).length(), d = clamp(ext * 0.06, 0.012, /leaf|blade|autumn|stem|algae/.test(key) ? 0.04 : 0.06);
+    const at = h.point.clone(), ext = new THREE.Box3().setFromObject(plant()).getSize(new THREE.Vector3()).length(), d = stay || clamp(ext * 0.06, 0.012, /leaf|blade|autumn|stem|algae/.test(key) ? 0.04 : 0.06);
     kept = { p: camera.position.clone(), t: controls.target.clone(), near: camera.near, min: controls.minDistance, scroll: window.scrollY, ms: 0 }; controls.enabled = false; controls.minDistance = 0; view.classList.add('szFull'); await sleep(30);
-    camera.near = Math.min(camera.near, d * 0.4); camera.updateProjectionMatrix(); const go = compiled(key); await fly(at.clone().addScaledVector(n, d), at, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 1100); await go; const near = matOf(h).userData?.closeUp; for (let i = 0; i < 40 && near && near.state !== 'near' && near.state !== 'failed' && closeOpt.on; i++) await sleep(50); await sleep(350); if (!Z) return; // up to two seconds for the near leaf sheets, and their fade
+    camera.near = Math.min(camera.near, d * 0.4); camera.updateProjectionMatrix(); const go = compiled(key); await fly(at.clone().addScaledVector(n, d), at, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : stay ? 380 : 1100); await go; const near = matOf(h).userData?.closeUp; for (let i = 0; i < 40 && near && near.state !== 'near' && near.state !== 'failed' && closeOpt.on; i++) await sleep(50); await sleep(stay ? 60 : 350); if (!Z) return; // up to two seconds for the near leaf sheets, and their fade
     Z.box.classList.remove('on'); view.append(Z.box); layout(); frame(); // the photo
     const W = gl3.drawingBufferWidth, H = gl3.drawingBufferHeight, grab = () => { const a = new Uint8Array(W * H * 4); gl3.bindFramebuffer(gl3.FRAMEBUFFER, null); gl3.readPixels(0, 0, W, H, gl3.RGBA, gl3.UNSIGNED_BYTE, a); return a; }, buf = grab();
     const bg = scene3.background, far = camera.far; scene3.background = new THREE.Color(1, 0, 1); camera.far = d * 1.45; camera.updateProjectionMatrix(); const only = (frame(), grab()); scene3.background = bg; camera.far = far; camera.updateProjectionMatrix(); frame(); // the same picture without what is behind: the rest is the surface
@@ -190,9 +191,9 @@ function home(quick) { // put the 3D view back as it was
   if (!kept) return; const k = kept; kept = null; const end = () => { camera.near = k.near; camera.updateProjectionMatrix(); controls.minDistance = k.min; controls.enabled = true; view.classList.remove('szFull'); window.scrollTo(0, k.scroll); shadowsNow(); }; if (quick) { camera.position.copy(k.p); controls.target.copy(k.t); end(); } else return fly(k.p, k.t, 900).then(end);
 }
 const leave = () => { if (!Z?.run) return; if (Z.dive) setDive(0); Z.homing = true; Z.cam.ax = Z.cam.ay = 0; Z.cam.t = Z.l0 + 0.02; wake(); }; // back out through every level, quickly
-async function leaveNow() { if (!Z || busy) return; busy = true; stopFlat(); await sleep(190); drop(); await home(); busy = false; }
+async function leaveNow() { if (!Z || busy) return; busy = true; stopFlat(); await sleep(190); drop(); await home(); busy = false; done(); }
 async function around() { // through the nucleus: the speck of light is the plant, seen from far away
-  busy = true; const k = kept; kept = null; view.classList.add('szFull'); const dir = k.p.clone().sub(k.t); camera.near = k.near; camera.updateProjectionMatrix(); camera.position.copy(k.t).addScaledVector(dir, 40); controls.target.copy(k.t); camera.lookAt(k.t); stopFlat(); await sleep(190); drop(); kept = k; await fly(k.p, k.t, 2200); await home(true); busy = false; toast('All the way round: that was inside an atom of this plant.');
+  busy = true; const k = kept; kept = null; view.classList.add('szFull'); const dir = k.p.clone().sub(k.t); camera.near = k.near; camera.updateProjectionMatrix(); camera.position.copy(k.t).addScaledVector(dir, 40); controls.target.copy(k.t); camera.lookAt(k.t); stopFlat(); await sleep(190); drop(); kept = k; await fly(k.p, k.t, 2200); await home(true); busy = false; done(); toast('All the way round: that was inside an atom of this plant.');
 }
 
 // ---------- the button
@@ -201,10 +202,13 @@ const where = (e) => { const r = canvas.getBoundingClientRect(); return [((e.cli
 canvas.addEventListener('pointerdown', (e) => { down = armed && e.isPrimary ? { x: e.clientX, y: e.clientY, t: performance.now() } : null; });
 canvas.addEventListener('pointerup', (e) => { const s = down; down = null; if (!s || !armed || busy || Z?.run || !e.isPrimary || Math.hypot(e.clientX - s.x, e.clientY - s.y) > 8 || performance.now() - s.t > 600) return; e.stopImmediatePropagation(); enter(...where(e)); }, true);
 window.addEventListener('keydown', (e) => { if (!Z?.run || e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === 'INPUT') return; if (e.key === 'Escape') leave(); else if (e.key === '+' || e.key === '=' || e.key === 'ArrowUp') { Z.cam.t -= 0.5; wake(); } else if (e.key === '-' || e.key === 'ArrowDown') { Z.cam.t += 0.5; wake(); } else return; e.preventDefault(); });
+let lent = false; const done = () => { if (lent) { lent = false; toggleZoom(false); } };
+/** Zooming in past the closest the 3D view can show (macro.js): dive here, and come back to the same place. */
+export async function diveFrom(nx, ny) { if (busy || Z?.run) return; const was = armed; if (!was) { lent = true; toggleZoom(true, true); } const h = pick(nx, ny); if (!h) { done(); return; } await enter(nx, ny, clamp(h.distance, 0.002, 0.03)); if (!Z?.run) done(); }
 /** The toolbar button: armed, a tap dives. The wind holds its breath meanwhile, so what you tap is what you see. */
-export function toggleZoom(on = !armed) {
+export function toggleZoom(on = !armed, quiet = false) {
   if (on === armed) return on; if (on) { toggleSlice(false); for (const k of ['small', 'large']) if (window.__destruct?.blast === k) toggleBlast(k); Z ||= build(); } armed = on; window.__superzoom = on; canvas.style.cursor = on ? 'zoom-in' : ''; $('#btnZoom')?.classList.toggle('on', on);
-  if (on) { windState.held = windState.animate; windState.animate = false; } else { windState.animate = windState.held ?? true; } applyWind(); if (on) toast('Tap a leaf, the bark, a flower or a fruit to dive into it.'); return on;
+  if (on) { windState.held = windState.animate; windState.animate = false; } else { windState.animate = windState.held ?? true; } applyWind(); if (on && !quiet) toast('Tap a leaf, the bark, a flower or a fruit to dive into it.'); return on;
 }
 /** For tests: dive at a screen point, or read and set the depth. */
 export const probe = { enter, what, get z() { return Z; }, at(m) { if (Z.dive) setDive(0); Z.cam.t = Z.cam.l = Math.log(m / U); wake(); }, frameAsset, leave };

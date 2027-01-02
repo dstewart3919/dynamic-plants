@@ -21,6 +21,17 @@ Procedural plants for game worlds, in the browser (three.js r160, no build step)
 - **Export:** a `.zip` with GLB (all LODs, optionally with our wind baked into a seamless blend-shape loop that any engine plays), optional per-LOD GLBs, collision capsules and hull, a shadow proxy, Pivot Painter-style wind data, `instances.json`, a merged patch, a sprite sheet, and parallax texture sets (albedo, OpenGL normal, 16-bit height, AO, roughness) plus leaf normal/translucency maps, shader snippets and a `manifest.json`. Materials are shared across LODs.
 - **More exports:** chop sets (pre-cut pieces with collision, mass and break points in `chop.json`) and a species pack (several species sharing one leaf sheet and bark set).
 
+## Close-up level
+Come within about 30 cm of a flower, fern, crop or grass and the plants beside the camera are rebuilt: smooth petals and leaves, veins, folds, cells and pores, real hairs and pollen. Leaves and petals on tree and bush cards get the same skin. Keep zooming past the closest and super zoom takes over, down to atoms; zoom out and it all comes back the same way.
+
+![A poppy, a lily and a strawberry leaf from 30 cm to 1 mm](docs/close-up/petals-and-leaves.png)
+
+- It is loaded when you get there and dropped when you leave. From further away the picture, draw calls, shaders and textures are exactly those of a build without it, and its code is not even fetched.
+- Only the one to three plants beside the camera are ever rebuilt (up to 70,000 triangles each), in the worker, and they grow out of the plain ones, so nothing jumps.
+- The air stills as you come close, so what you look at holds still. A scale bar shows how close you are.
+- Off switch: Trees → "Close-up detail". It is for viewing; exports are unchanged.
+- Files: `js/core/fine.js` (smooth geometry, hairs; no three.js), `js/app/microglsl.js` (the surface), `js/app/macro.js` (what is near, swapping in and out).
+
 ## Super zoom
 Press **🔬 Super zoom** and tap a leaf, the bark, a petal, a fruit, a stem, a cut or a mushroom. The camera flies up to that spot and keeps going: veins, skin cells, chloroplasts, proteins, chlorophyll, single atoms, the space inside an atom, and out into your plant again. Pinch, scroll, drag, double-tap or use the slider; **Back** or Esc returns to the plant.
 
